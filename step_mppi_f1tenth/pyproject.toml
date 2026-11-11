@@ -1,0 +1,13 @@
+[project]
+name = "step_mppi_f1tenth"
+version = "0.0.1"
+description = "Obstacle-aware adaptation of Step-MPPI (arXiv 2604.01539v2) on F1TENTH Gym, in PyTorch"
+requires-python = ">=3.10"
+dependencies = ["torch", "numpy", "pyyaml", "scipy", "matplotlib"]
+# f110_gym is used from race_stack (base_system/f110_simulator/f1tenth_gym/gym), not installed from PyPI.
+
+[tool.setuptools.packages.find]
+include = ["step_mppi*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

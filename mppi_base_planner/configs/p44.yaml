@@ -1,0 +1,8 @@
+# p44: p41 + 곡률 측정 robust (가까운 링 짧은 간격 세 점 곡률 제외) + 레이스라인 횡오차 거리 가중
+cost:
+  params:
+    kappa_mode: robust
+    kappa_min_r: 0.8
+    kappa_min_seg: 0.25
+    raceline_lat_ramp: 1.0
+    near_arc_weight: 10.0    # p47~: 가까운 링 원호 일관성

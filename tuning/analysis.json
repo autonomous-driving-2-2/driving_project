@@ -1,0 +1,828 @@
+{
+ "protocol": {
+  "map": "hyhall12",
+  "seed": 2026,
+  "num_obstacles": 9,
+  "pose_source": "pf",
+  "laps_per_run": 10,
+  "success_definition": "충돌(장애물/벽)이나 5초 정지(속도 < 0.1 m/s)가 한 번도 없었던 랩. 성공률 = 성공 랩 / 10",
+  "lap_time": "성공 랩의 평균(mean_clean_lap_s)과 최고(best_clean_lap_s). mean_lap_all_s는 실패 랩까지 포함(복구 시간 포함)",
+  "recovery": "충돌 0.3초 뒤 또는 5초 정지 시 /initialpose로 레이싱라인 위에 다시 놓음. 정지 복구는 앞 4 m 안의 장애물을 지난 지점으로 옮김. 해당 랩은 실패 처리",
+  "lap_counting": "GT 기준(/car_state/odom_GT), 결승선 통과 + 트랙 절반 이상 진행. race_manager scorer JSON도 함께 보관",
+  "parallel": "headless 6개 병렬(ROS_DOMAIN_ID 20~25, ROS_LOCALHOST_ONLY). 8개는 CPU 포화로 PF 50→32 Hz 저하가 확인되어 6개로 운용 / 20:55부터 5개로 축소: TLN 모델 스윕과 MAP이 섞여 돌 때 PF(인스턴스당 ~0.9코어, TLN 실행에도 base_system이 PF를 띄움) + TF 추론 + 사용자 도메인0 환경으로 load 30/16코어가 되어 PF가 24~42 Hz로 떨어짐. TF 스레드는 1로 제한",
+  "isolation": "race_stack 원본 파일은 수정하지 않음. 인스턴스별 ament 오버레이에 설정/상수 사본을 두고 실험",
+  "fixed": "sim.yaml, 조향 LUT csv (평가 환경으로 고정)",
+  "harness": "/home/misys/forza_ws/tuning (harness/*.py, results/*.json, results/logs/<id>/)",
+  "pf_quality": "rates_hz.pf_pose < 45 인 MAP/PP 결과는 CPU 경쟁 영향 가능성이 있어 핵심 후보는 재측정",
+  "generalization": "최종 판단은 seed 2026/7/42/1234 4개에서 seed별 평균을 낸 뒤 평균(seed_avg_success). seed 2026 단독 튜닝은 과적합 위험(예: TLN 기준 2026: 0.80 vs 42: 0.3)"
+ },
+ "findings": [
+  "상태머신 파라미터는 디스크립터 step(대부분 0.1) 위반 시 노드가 크래시한다 → 0.1 간격 값만 사용",
+  "[확인됨] opponent_tracker_params.yaml의 최상위 키가 perception: 이라 tracking 노드에 적용되지 않음. 실행 중 노드 값: var_pub 1(yaml 3), measurment_var_d 0.002(yaml 0.02), process_var_vd 8(yaml 2), P_vs 0.2(yaml 0.0002) → 코드 기본값으로 동작. 키를 tracking: 으로 고친 실험(trkfix)으로 영향 측정",
+  "6개 병렬이 한계(8개에서 PF 50→32 Hz)",
+  "MAP 고속(0.55)에서 장애물 충돌은 대부분 OVERTAKE 중 s≈20~24, 33에서 발생: spline은 가장 가까운 장애물 하나만 고려하고, 새 spline이 TRACKBOUNDS로 폐기되면 상태머신은 빈 메시지를 무시해 이전 spline을 splini_ttl(3 s) 동안 계속 따라가며, o_free 검사폭 0.1 m는 그 경로 위 두 번째 장애물을 잡지 못함",
+  "TLN 10랩 성공률은 동일 설정 반복 시 0.6~0.9로 흔들림 → 후보 간 비교는 3회 이상 반복 평균으로 판단",
+  "하네스 v2(20:36~): 이전에는 1.5 m 넘는 정지 복구 시 scorer가 랩을 무효 처리해 장애물 배치가 다음 랩으로 넘어가지 않아, 실험마다 k번째 랩의 배치가 달라질 수 있었음. 이후로는 감독 노드가 /sim/lap_count를 직접 발행해 모든 실험에서 k번째 랩 = k번째 배치",
+  "MAP은 거의 모든 설정에서 1·4·7·10랩이 실패: 1랩은 s≈24 d=+0.5(레이싱라인 비침범, severity 0) 장애물에 TRAILING 정지, 4랩은 s≈22 OVERTAKE 중 충돌. 상태머신 lateral_width_gb_m 0.8이 비침범 장애물까지 막힘으로 판정하는 것이 1랩 정지의 원인",
+  "pf.max_particles 4000은 CPU를 크게 점유해 같은 시각 다른 인스턴스의 PF를 50→32 Hz로 떨어뜨림",
+  "MAP/PP의 남은 실패 구조(로그 확인): (1) s≈22 충돌 직전 8 s 동안 새 spline이 TRACKBOUNDS로 폐기 → 상태머신이 이전 spline(TTL 3 s)을 따라 다음 장애물에 충돌, (2) s≈8 정지 직전 O_FREE False 295회 → 회피 경로 위 다른 장애물로 추월 불가. 단일 장애물 기준 spline 구조의 한계로, 파라미터만으로는 성공률 0.5 내외가 상한",
+  "MAP/PP는 속도 배율 0.55 초과 시 붕괴(0.7: 0.1, 0.85: 0.0). TLN(약 0.8, 8.7~9.5 s)이 성공률·랩타임 모두 우위",
+  "seed 교차 검증(v1): TLN 기준 seed별 0.8/0.9/0.3/0.7 → 평균 0.68, MAP sm0.4 기반 0.43/0.6/0.7/0.4 → 0.53, PP bi0.1+sm0.4 0.37/0.7/0.5/0.4 → 0.49, MAP 원래 설정 0.0/0.1/0.1/0.1. seed 2026은 TLN에 유리하고 MAP/PP에 불리한 배치였음. 튜닝 효과(원래 0.07 → 0.53)는 seed와 무관하게 유지",
+  "MAP 속도 배율 seed 평균: 0.5 → 0.48, 0.55 → 0.55, 0.6 → 약 0.23 (0.55가 최적점)",
+  "TLN은 seed 4개 × 3회 반복 시 기본 0.65, v_min2.5 0.65, sil7 모델 0.67, sil7+csw0.55 0.65로 수렴 → 후처리 파라미터/모델 교체로는 0.65±0.02가 상한",
+  "[확인됨 2026-10-22] trkfix(opponent_tracker_params.yaml 최상위 키를 tracking:으로 수정)는 tracking 노드를 시작 즉시 크래시시킴: 노드가 automatically_declare_parameters_from_overrides=True로 yaml 값을 먼저 선언한 뒤 코드가 declare_parameter(\"rate\")를 다시 호출 → ParameterAlreadyDeclaredException. 장애물이 발행되지 않아 차가 장애물을 못 보고 주행(v6_map_trkfix: TRAILING/OVERTAKE 0 s, 충돌 25+). 즉 현재 스택은 yaml 키가 틀려 있어서 동작하는 상태이며, tracking yaml 값을 실제로 쓰려면 코드 수정(has_parameter 확인 또는 auto-declare 제거)이 필요. 파라미터만 바꾸는 범위에서는 trkfix 실험 무효 → PP trkfix 제외",
+  "PP 새 기준(2026-10-22): 기존 PP 최적 + l1.m_l1 0.575→0.4 = seed 평균 0.55(12회). lookahead 기울기가 PP에서 가장 큰 레버였음"
+ ],
+ "rounds": [
+  {
+   "round": "R1 기준값 + 정지 원인 가설",
+   "goal": "현재 설정으로 PP/MAP/TLN 기준 측정, 상태머신(lateral_width_gb_m 0.8)과 spline planner(obs_traj_tresh 0.3)의 장애물 판정 범위 불일치가 TRAILING 정지의 원인인지 검증",
+   "ids": [
+    "b0_map",
+    "b0_pp",
+    "b0_tln",
+    "e1_map_align045",
+    "e1_map_sp080",
+    "e1_map_sm035"
+   ],
+   "trend": "TLN이 유일하게 쓸 만함(0.7, 9.5 s). PP/MAP는 성공 0. spline obs_traj_tresh를 0.8로 올리면 MAP 성공 0→0.3",
+   "cause": "PP/MAP 실패의 1차 원인은 상태머신/플래너 장애물 판정 범위 불일치로 인한 TRAILING 정지, 2차는 낮은 속도 배율과 회피 경로의 벽 근접"
+  },
+  {
+   "round": "R2 임계값 정렬·속도·TLN 1차",
+   "goal": "0.1 간격 정렬(0.4/0.5), sp080+속도 상향, 좁은 구간 spline, PP 동일 처방, TLN 속도/조향 1차 스윕",
+   "ids": [
+    "r2a_tln_rep",
+    "r2a_tln_vmax55",
+    "r2a_tln_vmax75",
+    "r2a_tln_vmin25",
+    "r2a_tln_csw085",
+    "r2a_tln_ema05",
+    "r2b_map_al04",
+    "r2b_map_al05",
+    "r2b_map_sp08_v04",
+    "r2b_map_sp08_v055",
+    "r2b_map_al04_v04",
+    "r2b_map_sp08_narrow",
+    "r2c_pp_sp08",
+    "r2c_pp_al04",
+    "r2c_pp_sp08_v04"
+   ],
+   "trend": "MAP: sp080 유지 + spline 여유 축소(narrow)가 0.5로 최고. 속도 0.55에서 랩 21.9 s. 범위를 좁히는 정렬(0.4/0.5)은 0.1~0.2로 열세. TLN: 기준 반복 0.9, 속도/평활 변경은 잡음 범위",
+   "cause": "MAP 정지의 진짜 병목은 spline planner의 트랙 경계 검사로 인한 경로 폐기(실험당 수백 회). TLN 실패는 고정 지점(s≈5,17)에서 모델 조향 타이밍 문제"
+  },
+  {
+   "round": "R3 TLN 조향 / MAP spline 여유",
+   "goal": "TLN 조향 한계·평활·속도 조합, MAP 속도 0.55에서 evasion_dist/spline_bound_mindist/side_switch/lateral_width_ot 탐색",
+   "ids": [
+    "r3a_tln_rep2",
+    "r3a_tln_sam042",
+    "r3a_tln_sam030",
+    "r3a_tln_ema085",
+    "r3a_tln_ema10",
+    "r3a_tln_csw04",
+    "r3a_tln_v70_vmin25",
+    "r3a_tln_vmin20",
+    "r3b_map_ev045_bd020",
+    "r3b_map_ev040_bd015",
+    "r3b_map_ev045_bd015",
+    "r3b_map_ev050_bd020",
+    "r3b_map_ev045_bd020_sw08",
+    "r3b_map_ev045_bd020_ot005"
+   ]
+  },
+  {
+   "round": "R4 TLN 커브 감속 조합 / MAP o_free·TTL",
+   "goal": "TLN csw/ema 조합 반복 측정, MAP 고속 OVERTAKE 충돌의 구조적 원인(오래된 spline, 좁은 o_free) 대응",
+   "ids": [
+    "r3c_map_nar_v04",
+    "r3c_map_nar_v055",
+    "r3c_map_nar_bd010",
+    "r3c_map_nar_ev035",
+    "r3c_map_nar_long",
+    "r3c_map_nar_short",
+    "r3d_pp_nar",
+    "r3d_pp_nar_v04",
+    "r4a_tln_csw04_rep",
+    "r4a_tln_csw02",
+    "r4a_tln_csw00",
+    "r4a_tln_csw04_ema10",
+    "r4a_tln_csw04_ema10_rep",
+    "r4a_tln_ema10_rep",
+    "r4a_tln_csw04_v70",
+    "r4a_tln_csw04_vmin35",
+    "r4b_map_ot030",
+    "r4b_map_ot040",
+    "r4b_map_ttl10",
+    "r4b_map_ttl10_ot030",
+    "r4b_map_ot030_hz50",
+    "r4b_map_ev050_rep"
+   ]
+  },
+  {
+   "round": "R5 MAP 나머지 그룹(L1/trailing/인식/tracking/PF/EKF)",
+   "goal": "아직 손대지 않은 그룹의 1차 민감도 확인",
+   "ids": [
+    "r5a_map_ml050",
+    "r5a_map_ml065",
+    "r5a_map_lat02",
+    "r5a_map_tg10",
+    "r5a_map_tg25",
+    "r5b_map_det_vd9",
+    "r5b_map_det_bi01",
+    "r5b_map_det_bi03",
+    "r5b_map_trk_nb5",
+    "r5c_map_pf1500",
+    "r5c_map_pf4000",
+    "r5c_map_ekf30"
+   ]
+  },
+  {
+   "round": "R5d TLN 모델 파일 비교",
+   "goal": "ofc/models의 19개 모델을 기본 후처리 파라미터로 비교",
+   "ids": [
+    "r5d_tln_m_f2_f4_additional_finetune_SAFE",
+    "r5d_tln_m_f2_f4_additional_finetune_best",
+    "r5d_tln_m_f2_f4_all_silverstone_7lap_plus_inner",
+    "r5d_tln_m_f2_f4_all_silverstone_7lap_reversed5",
+    "r5d_tln_m_f2_f4_alone",
+    "r5d_tln_m_f2_f4_alone2",
+    "r5d_tln_m_f2_f4_inner",
+    "r5d_tln_m_f2_f4_silverstone_7lap",
+    "r5d_tln_m_f2_f4_silverstone_7lap_curve",
+    "r5d_tln_m_f2_f4_silverstone_7lap_inner_reversed",
+    "r5d_tln_m_f2_f4_silverstone_7lap_inner_reversed2",
+    "r5d_tln_m_f2_f4_silverstone_7lap_inner_reversed4",
+    "r5d_tln_m_f2_f4_silverstone_7lap_mirrored",
+    "r5d_tln_m_f2_f4_silverstone_7lap_reversed",
+    "r5d_tln_m_f2_f4_silverstone_mirrored",
+    "r5d_tln_m_final_mirrored",
+    "r5d_tln_m_original_plus_small_map",
+    "r5d_tln_m_train4_silverstone_7lap"
+   ],
+   "trend": "18개 대체 모델 중 기본 모델(TLN_aug) 수준은 f2_f4_silverstone_7lap(0.8) 하나, inner_reversed4는 0.6/8.5 s. 나머지 0~0.4",
+   "cause": "대부분 다른 트랙(silverstone)이나 장애물 없는 데이터로 학습되어 이 트랙 장애물 회피 일반화가 안 됨"
+  },
+  {
+   "round": "R6 상태머신 범위만 축소",
+   "goal": "spline 0.8 유지, 상태머신 lateral_width_gb_m 0.4/0.5/0.6",
+   "ids": [
+    "r6a_map_base_v2",
+    "r6a_map_sm04",
+    "r6a_map_sm05",
+    "r6a_map_sm06",
+    "r6a_map_sm05_tg10",
+    "r6a_pp_sm05"
+   ],
+   "trend": "성공률은 0.3~0.6 천장 그대로지만 0.4/0.5에서 성공 랩이 3~5 s 빨라짐. PP가 같은 설정에서 MAP보다 빠름(16.8 s)",
+   "cause": "비침범 장애물에 대한 불필요한 TRAILING/우회가 줄어서 빨라짐. 실패는 고정된 배치(1·4·7·10랩)에서 계속"
+  },
+  {
+   "round": "R7 속도 0.7/0.85, detect boundaries_inflation 재검증, 5슬롯",
+   "goal": "MAP/PP 랩타임을 TLN 수준으로 낮출 수 있는지, bi0.1 유효성",
+   "ids": [
+    "r7_map_base_rep",
+    "r7_map_v07",
+    "r7_map_v085",
+    "r7_map_bi01_rep",
+    "r7_map_bi01_sm04",
+    "r7_map_bi01_tg10",
+    "r7_map_sm04_rep",
+    "r7_pp_base",
+    "r7_pp_v07"
+   ]
+  },
+  {
+   "round": "R8 TLN 후보 반복 측정",
+   "goal": "TLN 상위 후보를 3회 이상 반복해 평균으로 비교",
+   "ids": [
+    "r8_tln_base_r4",
+    "r8_tln_csw04_ema10_r3",
+    "r8_tln_csw04_r3",
+    "r8_tln_csw04_vmin35_r2",
+    "r8_tln_csw04_vmin35_r3",
+    "r8_tln_csw04_vmin35_vmax60_r1",
+    "r8_tln_csw04_vmin35_vmax60_r2",
+    "r8_tln_csw05_r1",
+    "r8_tln_csw05_r2",
+    "r8_tln_csw05_r3",
+    "r8_tln_csw05_vmin35_r1",
+    "r8_tln_csw05_vmin35_r2",
+    "r8_tln_csw05_vmin35_r3",
+    "r8_tln_vmin25_r2",
+    "r8_tln_vmin25_r3"
+   ],
+   "trend": "반복 평균: 기준 0.80(4회, 9.45 s) > csw0.5 0.73(3회, 9.00 s) > csw0.4 0.70(3회, 8.67 s). csw0.4+vmin3.5+vmax6.0 0.70(2회, 9.09 s)",
+   "cause": "커브 감속을 줄일수록 랩은 빨라지지만 장애물 접근 속도가 올라 4·6·10랩 배치에서 접촉이 늘어남. 1회 측정의 0.9는 우연이었음"
+  },
+  {
+   "round": "R9 MAP/PP 상위 후보 반복·조합",
+   "goal": "tg1.0, bi0.1, sm0.4 반복 및 3종 조합, PP 고속 후보 반복",
+   "ids": [
+    "r9_map_tg10_r2",
+    "r9_map_tg10_r3",
+    "r9_map_bi01_r3",
+    "r9_map_sm04_r3",
+    "r9_map_bi01_tg10_sm04_r1",
+    "r9_map_bi01_tg10_sm04_r2",
+    "r9_map_bi01_v045",
+    "r9_pp_sm05_r2",
+    "r9_pp_sm05_r3",
+    "r9_pp_bi01_sm04"
+   ],
+   "trend": "MAP 반복/조합 모두 0.3~0.4: tg1.0 3회 평균 0.4, bi0.1 3회 0.43, sm0.4 3회 0.43(성공 랩 19.4 s), 3종 조합 0.35(19.9 s), 속도 0.45는 0.4(27 s). PP bi0.1+sm0.4 0.5(16.5 s)로 PP/MAP 최고, PP sm0.5 반복은 0.2",
+   "cause": "단일 파라미터 효과는 반복하면 잡음 범위로 수렴 → MAP은 0.4 내외가 구조적 상한. PP는 코너 속도 손실이 작아 성공 랩이 3 s 빠름"
+  },
+  {
+   "round": "R10 TLN 입력 클램프·데드존, 기준/csw0.55 반복",
+   "goal": "라이다 클램프 6/8/12 m, 데드존, 기준 5·6회차, csw0.55",
+   "ids": [
+    "r10_tln_clamp8",
+    "r10_tln_clamp6",
+    "r10_tln_clamp12",
+    "r10_tln_dz002",
+    "r10_tln_base_r5",
+    "r10_tln_base_r6",
+    "r10_tln_csw055_r1",
+    "r10_tln_csw055_r2",
+    "r10_tln_csw055_r3"
+   ],
+   "trend": "기준 6회 평균 0.80, 9.45 s로 확정. csw0.55 0.77(3회) 9.16 s. clamp 6/8/12, deadzone 0.02는 0.7~0.8로 기준과 동등",
+   "cause": "후처리 파라미터는 TLN 모델의 회피 능력 자체를 바꾸지 못함. 실패는 4·6·10랩 배치(예: 6랩 s≈0.5 우측 강제 장애물 회피 직후 s=5 좌측 장애물)에 고정되어 모델 한계로 판단"
+  },
+  {
+   "round": "R11 MAP/PP spline·상태머신 상수",
+   "goal": "sm0.4 기반에서 obs_traj_tresh 0.6, splini_hyst, lookahead, inside_speed, outside_scale, gb_horizon, vel_scale_max",
+   "ids": [
+    "r11_map_sp06",
+    "r11_map_hyst02",
+    "r11_map_hyst08",
+    "r11_map_la7",
+    "r11_map_in10",
+    "r11_map_out125",
+    "r11_map_gbh50",
+    "r11_map_gbh80",
+    "r11_map_vsm12",
+    "r11_pp_sm04"
+   ]
+  },
+  {
+   "round": "R12 PP 최고 후보 반복·변형",
+   "goal": "PP bi0.1+sm0.4 반복, 속도 0.6, tg1.0",
+   "ids": [
+    "r12_pp_bi01_sm04_r2",
+    "r12_pp_bi01_sm04_r3",
+    "r12_pp_bi01_sm04_v06",
+    "r12_pp_bi01_sm04_tg10"
+   ]
+  },
+  {
+   "round": "R13 MAP gb_horizon 8 / lookahead 7 / outside_scale 1.25 반복·조합",
+   "goal": "R11에서 0.6이 나온 세 상수를 반복 측정하고 조합",
+   "ids": [
+    "r13_map_gbh80_r2",
+    "r13_map_gbh80_r3",
+    "r13_map_la7_r2",
+    "r13_map_la7_r3",
+    "r13_map_out125_r2",
+    "r13_map_out125_r3",
+    "r13_map_combo3_r1",
+    "r13_map_combo3_r2",
+    "r13_map_combo3_r3",
+    "r13_pp_combo3",
+    "r13_pp_combo3_nobi"
+   ],
+   "trend": "outside_scale 1.25 단독 3회 0.6/0.4/0.6 → 평균 0.53(19.4 s)로 MAP 최고. combo3(gbh8+la7+out1.25) 0.47(18.9 s, 벽 0). gbh8, la7 단독은 반복 시 하락",
+   "cause": "바깥쪽 추월 spline을 짧게 하면 회피 구간이 다음 장애물과 덜 겹치고 TRACKBOUNDS 폐기가 줄어듦. 다른 두 상수는 1회차 0.6이 잡음"
+  },
+  {
+   "round": "R14 MAP/PP outside_scale 기반 조합",
+   "goal": "outside_scale 1.0, 1.25+gbh8/bi0.1/ev0.55, PP 적용, 반복",
+   "ids": [
+    "r14_map_out100_r1",
+    "r14_map_out100_r2",
+    "r14_map_out125_gbh80_r1",
+    "r14_map_out125_gbh80_r2",
+    "r14_map_out125_bi01_r1",
+    "r14_map_out125_bi01_r2",
+    "r14_pp_out125_r1",
+    "r14_pp_out125_r2",
+    "r14_map_out125_r4",
+    "r14_map_out125_ev055"
+   ]
+  },
+  {
+   "round": "V1/V2 seed 교차 검증",
+   "goal": "상위 후보와 원래 설정을 seed 7/42/1234에서 측정",
+   "ids": [],
+   "id_prefix": [
+    "v1_",
+    "v2_",
+    "v3_",
+    "v4_",
+    "v5_",
+    "v6_",
+    "v7_"
+   ]
+  },
+  {
+   "round": "P8 PP 전용 튜닝 재개 (seed 4개 기준)",
+   "goal": "사용자 요청(2026-10-22): PP만 추가 튜닝. 기준 = PP 최적(B: sp0.8/ev0.5/bd0.2/속도0.55/sm0.4/bi0.1, seed 평균 0.49). PP L1 계열(m_l1, q_l1, t_clip), 횡오차 감속, speed_lookahead, 속도 0.6, trailing_gap, gb_horizon, 남은 v7(ml050/ml065/trkfix/v05/out125) 포함",
+   "ids": [],
+   "id_prefix": [
+    "v7_pp_",
+    "p8_pp_"
+   ],
+   "trend": "PP lookahead 기울기 m_l1에 단조 경향: 0.65→0.35, 0.575(기준, 14회)→0.45, 0.5→0.45, 0.4→0.55, 0.3→0.50. q_l1 0.2(더 길게)→0.30. 10랩당 장애물 충돌 6.5→3.9→2.8로 감소. lat_err_coeff 0/0.3, 속도 0.5, gb_horizon 8은 잡음 범위",
+   "cause": "pure pursuit의 L1 = q_l1 + v·m_l1이 길면 회피 spline의 곡선을 안쪽으로 질러가 장애물/코너에 붙음. 짧은 lookahead가 회피 경로를 더 충실히 따라감"
+  },
+  {
+   "round": "P9 PP spline 형상(장애물 충돌·정지 대응)",
+   "goal": "PP 기준에서 10랩당 장애물 3.9·정지 4.4가 주 실패. 회피 폭(0.55/0.6), 벽 여유(0.15), 안쪽 추월 감속, spline TTL, 사이드 전환 지연",
+   "ids": [],
+   "id_prefix": [
+    "p9_pp_"
+   ]
+  },
+  {
+   "round": "P10 PP m_l1 0.4 기반 조합",
+   "goal": "m_l1 0.4 반복 확인, 0.35, q_l1 -0.1, gb_horizon 8, 속도 0.6, t_clip_max 3 조합",
+   "ids": [],
+   "id_prefix": [
+    "p10_pp_"
+   ],
+   "trend": "m_l1 0.4 반복 확정: 12회(seed 4×3) 평균 0.55 vs 기준 14회 0.45. m_l1 0.35도 0.53. m_l1 0.4 + gb_horizon 8 → 0.53, + q_l1 -0.1 → 0.42(너무 짧으면 악화)",
+   "cause": "짧은 lookahead로 회피 spline을 충실히 추종해 장애물 충돌 10랩당 3.9→2.5. 남은 주 실패는 TRAILING 정지(10랩당 약 3.8)"
+  }
+ ],
+ "notes": {
+  "b0_map": {
+   "trend": "성공 0/10. 매 랩 TRAILING 정지(s≈22, 28, 10)와 OVERTAKE 중 장애물 충돌(s≈22)이 반복. 랩 평균 52.5 s(복구 포함)",
+   "cause": "상태머신은 |d|<0.8 m 장애물을 \"막힘\"으로 보고 TRAILING에 들어가지만 spline planner는 |d|<0.3 m만 회피 대상으로 삼아 경로를 안 만든다 → OVERTAKE 조건 불충족 → trailing 컨트롤러가 정적 장애물(vs=0) 뒤 trailing_gap에서 속도 0. FTG 탈출은 코드에서 비활성. 또 global_limit 0.25로 레이싱라인 속도의 25%만 사용"
+  },
+  "b0_pp": {
+   "trend": "성공 0/10, 벽 37·장애물 14·정지 53. TRAILING 체류 631 s로 MAP(204 s)의 3배. 벽 충돌이 s≈10~12 구간에 집중",
+   "cause": "MAP과 같은 TRAILING 정지 원인에 더해, PP는 저속(0.25 배율)에서 회피/복귀 경로 추종 시 코너(s≈10~12) 안쪽 벽을 긁음. 정지 후 복구가 잦아 경로·PF가 계속 재초기화되어 악순환"
+  },
+  "b0_tln": {
+   "trend": "성공 7/10, 평균 9.51 s / 최고 9.19 s, 장애물 충돌 4(s≈17, 5, 20), 벽 0",
+   "cause": "라이다 end-to-end(3.0~6.5 m/s)라 플래너/상태머신 병목이 없어 PP/MAP 대비 5배 빠름. 실패는 레이싱라인에 걸친 장애물을 늦게 피하는 경우(s≈17 반복)"
+  },
+  "e1_map_sp080": {
+   "trend": "성공 0→3/10, 정지 17→10, 랩 38.6~42 s. 남은 실패는 벽(s≈18) 3회와 s≈22/24 정지",
+   "cause": "spline planner가 상태머신과 같은 0.8 m 범위를 보게 되자 레이싱라인 옆 장애물에도 회피 경로가 생겨 OVERTAKE로 빠져나감 → 임계값 불일치 가설 확인. 그러나 0.8 m 범위에서는 이미 비켜 있는 장애물까지 크게 돌아가 벽에 붙는 경우가 생김"
+  },
+  "e1_map_align045": {
+   "trend": "무효(출발 못함)",
+   "cause": "state_machine_params의 lateral_width_gb_m 디스크립터가 0.1 간격만 허용 → 0.45는 InvalidParameterValueException으로 상태머신 크래시. 이후 실험은 0.1 간격 값만 사용"
+  },
+  "e1_map_sm035": {
+   "trend": "무효(출발 못함)",
+   "cause": "위와 동일(0.35가 0.1 간격 위반)"
+  },
+  "r2a_tln_rep": {
+   "trend": "기준 재측정 0.9(1차 0.7), 평균 9.45 s",
+   "cause": "동일 설정·동일 seed에서도 ±0.2 변동 → 10랩 1회 결과는 잡음이 크다. 이후 TLN 비교는 반복 측정 평균으로 판단"
+  },
+  "r2a_tln_vmax55": {
+   "trend": "0.7, 평균 10.65 s(+1.1 s)",
+   "cause": "최고속도를 낮춰도 실패 지점(s≈5, 17)은 그대로 → 실패 원인은 속도가 아니라 모델의 회피 조향 타이밍"
+  },
+  "r2a_tln_vmax75": {
+   "trend": "0.6, 평균 8.55 s(-0.9 s), 벽 2회 신규",
+   "cause": "직선 속도가 올라 랩은 빨라지지만 코너 진입 속도가 올라 벽(s≈19, 25) 충돌이 생김"
+  },
+  "r2a_tln_vmin25": {
+   "trend": "0.8, 평균 9.60 s",
+   "cause": "코너 최저속 하향은 안정성에 약간 유리, 랩타임 손해 작음"
+  },
+  "r2a_tln_csw085": {
+   "trend": "0.7, 평균 9.99 s(+0.5 s)",
+   "cause": "커브 감속 강화는 실패를 줄이지 못하고 느려지기만 함"
+  },
+  "r2a_tln_ema05": {
+   "trend": "0.7, 평균 9.49 s",
+   "cause": "조향 평활 강화는 효과 없음(잡음 범위)"
+  },
+  "r2b_map_al04": {
+   "trend": "0.1, 정지 13(s≈22, 26)",
+   "cause": "상태머신 범위를 0.4로 좁혀도 s≈22/26 장애물은 여전히 막힘으로 판정되고, spline은 TRACKBOUNDS로 폐기되어 정지. 범위를 좁히는 쪽 정렬은 효과가 작음"
+  },
+  "r2b_map_al05": {
+   "trend": "0.2, 정지 9, 평균 47 s",
+   "cause": "al04와 같은 경향. 정지의 주원인이 임계값보다 spline 폐기(벽 근접)에 있음을 시사"
+  },
+  "r2b_map_al04_v04": {
+   "trend": "0.1, 평균 26.5 s",
+   "cause": "속도는 랩타임만 줄이고 정지 원인은 그대로"
+  },
+  "r2b_map_sp08_v04": {
+   "trend": "0.3, 평균 28.9 s(0.25 배율 대비 -13 s)",
+   "cause": "sp080 성공률(0.3) 유지하며 속도 상향으로 랩타임 크게 단축"
+  },
+  "r2b_map_sp08_v055": {
+   "trend": "0.2, 평균 21.9 s, 정지 10(s≈26 x5)",
+   "cause": "controller.log에서 \"too close to TRACKBOUNDS\" 917회, side switch 금지 96회, O_FREE False 51회 → 회피 경로가 벽 여유 0.25 m 검사에 걸려 폐기되는 것이 TRAILING 정지의 주원인"
+  },
+  "r2b_map_sp08_narrow": {
+   "trend": "0.5(MAP 최고), 정지 10→5, 벽 3/장애물 4",
+   "cause": "evasion_dist 0.55→0.45, spline_bound_mindist 0.25→0.15로 폐기 감소 → 회피 경로가 유지되어 정지 감소. 대신 벽(s≈23)과 장애물(s≈20) 근접 충돌이 일부 증가"
+  },
+  "r2c_pp_al04": {
+   "trend": "PP 0.1, 정지 13",
+   "cause": "MAP과 동일하게 범위 축소 정렬은 효과 작음(spline 폐기가 주원인)"
+  },
+  "r2c_pp_sp08_v04": {
+   "trend": "PP 0→0.3, 평균 23.7 s, 벽 37→0",
+   "cause": "sp080으로 회피 경로가 생기고 속도 0.4에서 PP 추종이 안정되어 기준의 벽 충돌이 사라짐. 남은 실패는 s≈26 정지(spline 폐기)"
+  },
+  "r3a_tln_rep2": {
+   "trend": "기준 3회째 0.8 (0.7/0.9/0.8 → 평균 0.8, 9.45 s)",
+   "cause": "기준 변동폭 확인"
+  },
+  "r3a_tln_sam042": {
+   "trend": "0.5, 장애물 6",
+   "cause": "조향 한계를 넓히면 모델 출력이 그대로 커져 과조향 → 회피 후 반대편 장애물(s≈21) 접촉"
+  },
+  "r3a_tln_sam030": {
+   "trend": "0.5, 장애물 7",
+   "cause": "조향 한계를 좁히면 급회피가 부족해 장애물 접촉 증가 → 0.36이 적정"
+  },
+  "r3a_tln_ema085": {
+   "trend": "0.7",
+   "cause": "잡음 범위"
+  },
+  "r3a_tln_ema10": {
+   "trend": "0.9, 9.42 s",
+   "cause": "EMA를 끄면 조향 지연이 없어져 회피 타이밍이 빨라짐(가설, 반복 필요)"
+  },
+  "r3a_tln_csw04": {
+   "trend": "0.9, 평균 8.69 s(-0.8 s)",
+   "cause": "커브 감속을 줄이면 코너 속도가 올라 빨라지고, 장애물 앞에서 조향과 동시에 감속하던 성분이 줄어도 실패는 늘지 않음"
+  },
+  "r3a_tln_v70_vmin25": {
+   "trend": "0.7, 9.08 s, 장애물 6",
+   "cause": "직선 고속 + 코너 저속 조합은 장애물 접근 속도가 커져 접촉 증가"
+  },
+  "r3a_tln_vmin20": {
+   "trend": "0.7, 9.81 s",
+   "cause": "코너 최저속을 더 낮춰도 실패 감소 없음, 느려지기만 함"
+  },
+  "r3b_map_ev040_bd015": {
+   "trend": "0.3, 22.5 s, 장애물 7",
+   "cause": "회피 폭 0.4는 고속(0.55)에서 장애물 접촉이 늘어남"
+  },
+  "r3b_map_ev045_bd015": {
+   "trend": "0.2, 28.2 s, 장애물 7/정지 8",
+   "cause": "저속(0.25)에서 0.5였던 narrow 설정이 0.55 속도에서는 장애물 접촉으로 하락 → 속도가 오르면 회피 여유가 더 필요"
+  },
+  "r3b_map_ev045_bd020": {
+   "trend": "0.3, 22.0 s, 벽 8",
+   "cause": "벽 여유 0.2에서도 벽 충돌 존재(s≈14)"
+  },
+  "r3b_map_ev050_bd020": {
+   "trend": "0.5, 22.6 s / 최고 19.2 s",
+   "cause": "회피 폭 0.5 + 벽 여유 0.2가 고속에서 균형점. 장애물 충돌 2로 가장 적음"
+  },
+  "r3b_map_ev045_bd020_sw08": {
+   "trend": "0.3",
+   "cause": "사이드 전환 허용 확대는 효과 없음"
+  },
+  "r3b_map_ev045_bd020_ot005": {
+   "trend": "0.3",
+   "cause": "o_free 차단 완화는 효과 없음(차단 자체가 드묾)"
+  },
+  "r3c_map_nar_v04": {
+   "trend": "0.2, 장애물 9/벽 6",
+   "cause": "narrow(0.45/0.15)를 0.4 속도로 올리면 회피 여유 부족으로 접촉 증가. 저속 0.25에서만 유효했던 설정"
+  },
+  "r3c_map_nar_v055": {
+   "trend": "0.2",
+   "cause": "위와 동일, 고속일수록 악화"
+  },
+  "r3c_map_nar_bd010": {
+   "trend": "0.3, 정지 2",
+   "cause": "벽 여유 0.1로 정지는 줄지만 장애물 접촉 7 → 정지가 충돌로 치환될 뿐"
+  },
+  "r3c_map_nar_ev035": {
+   "trend": "0.2",
+   "cause": "회피 폭 0.35는 접촉 증가"
+  },
+  "r3c_map_nar_long": {
+   "trend": "0.1, 정지 8",
+   "cause": "spline을 길게(±5 m) 하면 더 넓은 구간에서 경계 검사를 받아 폐기가 늘고 정지 증가"
+  },
+  "r3c_map_nar_short": {
+   "trend": "0.2, 25.0 s",
+   "cause": "짧은 spline은 급조향으로 벽(s≈23) 접촉. 형상 변경으로는 0.1~0.3 범위에서 벗어나지 못함"
+  },
+  "r3d_pp_nar_v04": {
+   "trend": "PP 0.3, 24.9 s",
+   "cause": "PP도 MAP과 같은 0.2~0.3 천장. 컨트롤러보다 플래너/상태머신 구조가 병목"
+  },
+  "r4a_tln_csw00": {
+   "trend": "0.2, 7.45 s, 장애물 12",
+   "cause": "커브 감속을 없애면 조향 중에도 최고속 → 회피 반경이 커져 장애물 접촉 급증"
+  },
+  "r4a_tln_csw02": {
+   "trend": "0.6, 8.07 s",
+   "cause": "속도-안전 트레이드오프 중간"
+  },
+  "r4a_tln_csw04_rep": {
+   "trend": "0.6 (1차 0.9 → 평균 0.75, 8.67 s)",
+   "cause": "csw 0.4는 기준(평균 0.8, 9.45 s) 대비 0.8 s 빠르고 성공률은 잡음 범위 내 동등~약간 낮음"
+  },
+  "r4a_tln_csw04_ema10": {
+   "trend": "0.7",
+   "cause": "조합 효과 불분명"
+  },
+  "r4a_tln_csw04_ema10_rep": {
+   "trend": "0.8 (평균 0.75, 8.70 s)",
+   "cause": "csw0.4 단독과 동등"
+  },
+  "r4a_tln_ema10_rep": {
+   "trend": "0.7 (1차 0.9 → 평균 0.8)",
+   "cause": "ema 1.0은 기준과 동등, 효과 없음"
+  },
+  "r4a_tln_csw04_v70": {
+   "trend": "0.6, 8.2 s",
+   "cause": "최고속 상향은 장애물 접촉(s≈21) 증가"
+  },
+  "r4a_tln_csw04_vmin35": {
+   "trend": "0.8, 8.61 s",
+   "cause": "최저속 상향은 실패를 늘리지 않음(반복 필요)"
+  },
+  "r4b_map_ev050_rep": {
+   "trend": "0.3 (1차 0.5 → 평균 0.4, 22.5 s)",
+   "cause": "MAP 기준 후보(ev0.5/bd0.2/speed0.55)의 반복 평균 0.4"
+  },
+  "r4b_map_ot030": {
+   "trend": "0.3, 장애물 2",
+   "cause": "o_free 0.3은 충돌을 약간 줄이나 정지로 치환"
+  },
+  "r4b_map_ot040": {
+   "trend": "0.1, 장애물 0/정지 9(s≈21 x7)",
+   "cause": "o_free 0.4는 OVERTAKE 중 장애물 충돌을 없애지만 오래된 spline 근처 장애물마다 TRAILING으로 떨어져 정지가 대신 발생"
+  },
+  "r4b_map_ot030_hz50": {
+   "trend": "0.0, 정지 10, 벽 7",
+   "cause": "검사 범위 5 m까지 넓히면 거의 항상 o_free=False → TRAILING ↔ OVERTAKE 진동, 벽 충돌까지 증가. 최악"
+  },
+  "r4b_map_ttl10": {
+   "trend": "0.3, 벽 5",
+   "cause": "spline TTL 1 s로 오래된 경로를 일찍 버리면 회피 도중 GB 복귀가 빨라져 코너(s≈11) 벽 접촉"
+  },
+  "r4b_map_ttl10_ot030": {
+   "trend": "0.3, 20.7 s",
+   "cause": "조합 효과 없음. o_free/TTL 조정으로는 천장(0.3~0.5) 돌파 불가 → 남은 실패는 특정 배치(1·4·7·10랩)에 고정"
+  },
+  "r5a_map_ml050": {
+   "trend": "0.3",
+   "cause": "L1 lookahead 기울기 변화는 영향 없음(실패 원인이 추종 오차가 아님)"
+  },
+  "r5a_map_ml065": {
+   "trend": "0.2",
+   "cause": "동일"
+  },
+  "r5a_map_lat02": {
+   "trend": "0.3",
+   "cause": "횡오차 감속 계수 영향 없음"
+  },
+  "r5a_map_tg10": {
+   "trend": "0.5, 22.6 s",
+   "cause": "trailing_gap 1.0으로 더 가까이 붙으면 spline 시작점 근처에서 OVERTAKE 진입이 쉬워져 정지 소폭 감소(5)"
+  },
+  "r5a_map_tg25": {
+   "trend": "0.4",
+   "cause": "trailing_gap 2.5도 큰 차이 없음 → trailing gap은 2차 요인"
+  },
+  "r5b_map_det_vd9": {
+   "trend": "0.3 (PF 32 Hz, 신뢰도 낮음)",
+   "cause": "동시 실행된 pf4000의 CPU 점유로 PF가 저하된 상태에서 측정. 인지 거리 확대 효과 판단 보류"
+  },
+  "r5b_map_det_bi01": {
+   "trend": "0.5, 장애물 2/벽 0",
+   "cause": "벽 근처 점을 덜 걸러내 벽에 붙은 장애물도 검출 → 벽 충돌 0. 유망"
+  },
+  "r5b_map_det_bi03": {
+   "trend": "0.3 (PF 32 Hz, 신뢰도 낮음)",
+   "cause": "CPU 경쟁 상태에서 측정"
+  },
+  "r5c_map_pf1500": {
+   "trend": "0.4 (재실행분, PF 48.6 Hz)",
+   "cause": "입자 1500으로 줄여도 성능 동등 → CPU 절약 여지"
+  },
+  "r5b_map_trk_nb5": {
+   "trend": "0.4 (PF 32 Hz, 신뢰도 낮음)",
+   "cause": "정적 판정 측정 수 10→5. 효과 판단 보류"
+  },
+  "r5c_map_pf4000": {
+   "trend": "0.5 (PF 25.6 Hz)",
+   "cause": "입자 4000은 PF 자체가 25 Hz로 느려지고 다른 인스턴스까지 저하시킴. 성공률 차이는 잡음 범위"
+  },
+  "r5c_map_ekf30": {
+   "trend": "0.4 (PF 24 Hz, 신뢰도 낮음)",
+   "cause": "CPU 경쟁 구간 측정"
+  },
+  "r6a_map_base_v2": {
+   "trend": "0.6 (PF 33 Hz) — 기준 후보 3회 0.5/0.3/0.6 → 평균 0.47",
+   "cause": "하네스 v2(랩-배치 고정)에서 기준 후보 재측정"
+  },
+  "r6a_map_sm04": {
+   "trend": "0.4, 성공 랩 평균 18.9 s(기준 22.5 s 대비 -3.6 s) / 최고 16.8 s",
+   "cause": "상태머신이 비침범 장애물(|d|≥0.4)을 무시해 TRAILING/OVERTAKE 우회가 줄어 성공 랩이 빨라짐. 대신 벽(s≈18)·장애물 접촉이 약간 늘어 성공률은 동등"
+  },
+  "r6a_map_sm05": {
+   "trend": "0.3, 21.4 s",
+   "cause": "0.4와 0.8의 중간"
+  },
+  "r6a_map_sm05_tg10": {
+   "trend": "0.4",
+   "cause": "trailing gap 조합 효과 없음"
+  },
+  "r6a_map_sm06": {
+   "trend": "0.4, 벽 5",
+   "cause": "0.6은 우회가 다시 늘어 벽(s≈11) 접촉"
+  },
+  "r6a_pp_sm05": {
+   "trend": "PP 0.3, 성공 랩 16.8 s / 최고 15.6 s (MAP보다 빠름)",
+   "cause": "같은 플래너 설정에서 PP가 MAP보다 코너 속도 손실이 작음. 성공률은 PP/MAP 동등(0.3~0.5)"
+  },
+  "r5d_tln_m_f2_f4_additional_finetune_best": {
+   "trend": "0.4, 9.36 s, 장애물 7",
+   "cause": "기본 모델(TLN_aug)보다 장애물 회피가 약함"
+  },
+  "r5d_tln_m_f2_f4_all_silverstone_7lap_plus_inner": {
+   "trend": "0.0, 장애물 15",
+   "cause": "silverstone 학습 모델은 이 트랙 장애물 회피를 거의 못함"
+  },
+  "r5d_tln_m_f2_f4_all_silverstone_7lap_reversed5": {
+   "trend": "0.0, 장애물 15",
+   "cause": "동일"
+  },
+  "r5d_tln_m_f2_f4_additional_finetune_SAFE": {
+   "trend": "무효/실격: 747 s 동안 1랩",
+   "cause": "차가 움직이지만 전진하지 못함(역주행/맴돌기 추정). 속도 기반 정지 감지로는 안 잡혀 진행 감시(15 s 동안 2 m 미전진 → no_progress 실패+복구)를 하네스에 추가"
+  },
+  "r7_map_base_rep": {
+   "trend": "0.4, 23.9 s (PF 49 Hz, 정상 부하) → 기준 후보 4회 0.5/0.3/0.6/0.4 평균 0.45",
+   "cause": "정상 부하에서 재확인"
+  },
+  "r7_map_v07": {
+   "trend": "0.1, 18.6 s, 출발 직후 벽(s≈0) 4회",
+   "cause": "0.7 배율에서는 회피/복귀 경로 추종이 무너져 벽 충돌 증가"
+  },
+  "r7_map_v085": {
+   "trend": "0.0, 장애물 13/벽 10",
+   "cause": "고속에서 spline 생성·전환 지연(20 Hz)과 인지 거리(7 m) 대비 반응 시간이 부족"
+  },
+  "r7_map_bi01_rep": {
+   "trend": "0.5, 22.5 s (1차 0.5 → 평균 0.5)",
+   "cause": "boundaries_inflation 0.1은 기준(평균 0.45)과 동등~약간 우위. 벽 근처 장애물 검출 개선"
+  },
+  "r7_map_bi01_sm04": {
+   "trend": "0.3, 19.2 s",
+   "cause": "빨라지지만 성공률은 동등 이하"
+  },
+  "r7_map_bi01_tg10": {
+   "trend": "0.4",
+   "cause": "효과 없음"
+  },
+  "r7_map_sm04_rep": {
+   "trend": "0.5, 19.4 s (1차 0.4 → 평균 0.45, 19.2 s)",
+   "cause": "sm0.4는 성공률 기준과 동등, 성공 랩 약 3 s 단축 → MAP 최적 후보"
+  },
+  "r7_pp_base": {
+   "trend": "PP 0.3, 22.4 s",
+   "cause": "PP는 기준 설정에서 MAP과 동등 이하"
+  },
+  "r7_pp_v07": {
+   "trend": "PP 0.1, 14.0 s",
+   "cause": "고속에서 PP도 붕괴"
+  },
+  "r11_map_gbh80": {
+   "trend": "0.6, TRAILING 35 s(기준 ~60 s)",
+   "cause": "막힘 판단을 8 m 앞에서 미리 하면 spline 생성·OVERTAKE 진입 여유가 생겨 TRAILING 체류와 정지 감소(반복 확인 중)"
+  },
+  "r11_map_gbh50": {
+   "trend": "0.4, 18.4 s",
+   "cause": "판단을 늦추면 빨라지나 성공률 동등"
+  },
+  "r11_map_la7": {
+   "trend": "0.6, TRAILING 36 s",
+   "cause": "spline 판정 거리를 10→7 m로 줄이면 너무 먼 장애물로 spline이 일찍 꺾이는 일이 줄어 근거리 장애물 회피가 안정(반복 확인 중)"
+  },
+  "r11_map_out125": {
+   "trend": "0.6, 벽 0, 20.3 s(실패 포함 평균 최저)",
+   "cause": "바깥쪽 추월 spline 길이 배율 1.75→1.25로 회피가 짧아져 다음 장애물과 겹침이 줄고 벽 접촉 0"
+  },
+  "r11_map_hyst02": {
+   "trend": "0.4, 18.4 s",
+   "cause": "사이드 전환 수용을 빠르게 하면 빨라지나 성공률 동등"
+  },
+  "r11_map_hyst08": {
+   "trend": "0.3, 벽 6",
+   "cause": "전환을 늦추면 오래된 spline을 더 오래 따라 벽 접촉 증가"
+  },
+  "r11_map_in10": {
+   "trend": "0.4",
+   "cause": "안쪽 추월 감속 제거는 영향 작음"
+  },
+  "r11_map_sp06": {
+   "trend": "0.3, 장애물 7",
+   "cause": "spline 대상 범위를 0.6으로 줄이면 0.6~0.8 장애물 근처를 그대로 지나가며 접촉 증가"
+  },
+  "r11_map_vsm12": {
+   "trend": "0.3, 벽 6",
+   "cause": "속도 비례 spline 늘이기를 줄이면 급조향으로 벽 접촉 증가"
+  },
+  "r11_pp_sm04": {
+   "trend": "PP 0.3",
+   "cause": "PP 단독 sm0.4는 0.3"
+  },
+  "r12_pp_bi01_sm04_r2": {
+   "trend": "PP 0.3 (3회 평균 0.37, 16.8 s)",
+   "cause": "1회차 0.5는 상향 잡음. PP 성공률도 MAP과 같은 0.3~0.4 상한"
+  },
+  "r12_pp_bi01_sm04_r3": {
+   "trend": "PP 0.3",
+   "cause": "동일"
+  },
+  "r12_pp_bi01_sm04_v06": {
+   "trend": "PP 0.3, 성공 랩 17.3 s/최고 14.5 s",
+   "cause": "0.6 배율에서 PP는 빠르나 성공률 하락 없이 유지(0.3)"
+  },
+  "r12_pp_bi01_sm04_tg10": {
+   "trend": "PP 0.4",
+   "cause": "tg1.0 조합 효과 작음"
+  },
+  "r5d_tln_m_f2_f4_silverstone_7lap": {
+   "trend": "0.8, 9.61 s (기본 모델과 동급)",
+   "cause": "silverstone 7랩 데이터 모델 중 유일하게 장애물 회피 유지 → seed 교차 검증 진행"
+  },
+  "r5d_tln_m_f2_f4_silverstone_7lap_inner_reversed4": {
+   "trend": "0.6, 8.52 s(가장 빠름)",
+   "cause": "더 공격적인 속도 출력. seed 교차 검증 진행"
+  },
+  "r5d_tln_m_f2_f4_inner": {
+   "trend": "0.0, 장애물 27, 20분 제한 초과(8랩)",
+   "cause": "장애물을 거의 피하지 못함"
+  },
+  "r5d_tln_m_f2_f4_silverstone_7lap_curve": {
+   "trend": "0.0, 20분 제한 초과(8랩)",
+   "cause": "코너에서 정체(no_progress) 추정, 실격"
+  },
+  "v6_map_trkfix_s2026": {
+   "trend": "무효(tracking 노드 크래시)",
+   "cause": "yaml 키 수정 시 ParameterAlreadyDeclaredException으로 tracking 노드가 죽어 장애물 미발행"
+  },
+  "v6_map_trkfix_s7": {
+   "trend": "무효(tracking 노드 크래시)",
+   "cause": "yaml 키 수정 시 ParameterAlreadyDeclaredException으로 tracking 노드가 죽어 장애물 미발행"
+  },
+  "v6_map_trkfix_s1234": {
+   "trend": "무효(tracking 노드 크래시)",
+   "cause": "yaml 키 수정 시 ParameterAlreadyDeclaredException으로 tracking 노드가 죽어 장애물 미발행"
+  },
+  "v6_map_trkfix_s42": {
+   "trend": "무효(tracking 노드 크래시)",
+   "cause": "yaml 키 수정 시 ParameterAlreadyDeclaredException으로 tracking 노드가 죽어 장애물 미발행"
+  }
+ },
+ "best": {
+  "status": "중간 결론 (실험 진행 중, 21:00 이후 seed 4개 교차 검증 기준)",
+  "overall": {
+   "controller": "TLN",
+   "params": "기본값 그대로 (model TLN_aug.keras, v_min 3.0, v_max 6.5, curve_speed_weight 0.65, ema_alpha 0.7, steer_abs_max 0.36) — 또는 model f2_f4_silverstone_7lap.keras (동급)",
+   "seed_avg_success": "0.65~0.67",
+   "clean_lap_mean_s": "9.4~9.7",
+   "why": "PP/MAP 최적 대비 성공률 +0.1, 랩타임 절반 이하. 후처리 파라미터 변경은 모두 잡음 범위이거나 악화"
+  },
+  "MAP": {
+   "params": {
+    "speed_scaling.global_limit": 0.55,
+    "spline obs_traj_tresh": 0.8,
+    "spline evasion_dist": 0.5,
+    "spline spline_bound_mindist": 0.2,
+    "state_machine lateral_width_gb_m": 0.4,
+    "spline outside_scale(상수 1.75)": 1.25
+   },
+   "seed_avg_success": 0.55,
+   "clean_lap_mean_s": 19.3,
+   "vs_original": "원래 설정 seed 평균 0.07, 랩 40 s → 0.55, 19.3 s"
+  },
+  "PP": {
+   "params": {
+    "speed_scaling.global_limit": 0.55,
+    "spline obs_traj_tresh": 0.8,
+    "spline evasion_dist": 0.5,
+    "spline spline_bound_mindist": 0.2,
+    "state_machine lateral_width_gb_m": 0.4,
+    "detect boundaries_inflation": 0.1
+   },
+   "seed_avg_success": 0.49,
+   "clean_lap_mean_s": 16.5,
+   "vs_original": "원래 설정 seed 평균 0.07, 랩 34 s → 0.49, 16.5 s"
+  }
+ }
+}

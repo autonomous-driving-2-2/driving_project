@@ -1,0 +1,102 @@
+# PROVISIONAL values picked by Claude only so the code can be exercised.
+# None of these were agreed with the user; every one of them is open (DECISIONS.md, "Open").
+# Load as an overlay:  --config configs/default.yaml configs/provisional_test.yaml
+
+seed: 0
+
+obstacles:
+  count_train: 9
+
+action:
+  a_min: -9.51          # Gym a_max (braking equal to accel)
+  a_max: 9.51
+  ddelta_min: -3.2      # Gym sv limits
+  ddelta_max: 3.2
+
+adapter:
+  speed_integration_base: measured
+  speed_cmd_min: 0.0
+  speed_cmd_max: 8.0
+
+observation:
+  reference:
+    num_points: 10
+    spacing_m: 0.5
+    fields: [x, y, cos_dpsi, sin_dpsi, v_ref]
+  normalization:        # divide by these (mk_1 style fixed scales)
+    v: 10.0
+    x: 10.0
+    y: 10.0
+    imu_ax: 10.0
+    imu_ay: 10.0
+    imu_yaw_rate: 5.0
+    ref_xy: 5.0
+    ref_v: 10.0
+    steer_cmd: 0.4189
+    speed_cmd: 10.0
+
+policy:
+  lidar_encoder:
+    channels: [16, 32, 32]
+    kernel_sizes: [5, 3, 3]
+    strides: [2, 2, 2]
+    feature_dim: 64
+  mlp:
+    hidden_dim: 256
+    num_layers: 3
+    activation: gelu    # repo NeuralDistributionPolicy default
+  std_min: 0.001        # repo defaults
+  std_max: 10.0
+
+step_mppi:
+  num_samples_train: 64
+  num_samples_infer: 256
+  temperature_init: 1.0
+  cost_features: [lateral_sq, heading_sq, speed_sq, accel_sq, ddelta_sq, boundary_viol_sq, clearance_viol_sq]
+  cost_weight_init: uniform
+  feature_scales:
+    lateral_sq: 0.25
+    heading_sq: 0.25
+    speed_sq: 4.0
+    accel_sq: 25.0
+    ddelta_sq: 4.0
+    boundary_viol_sq: 0.01
+    clearance_viol_sq: 0.01
+  clearance_source: lidar_points
+  car_radius: 0.25
+  boundary_margin: 0.2
+
+controller:
+  state_source: ground_truth
+
+objective:
+  reference_mode: time_indexed
+  reference_speed_scale: 0.6
+  Q: {pos: 1.0, heading: 0.5, speed: 0.1}
+  R: {a: 0.001, ddelta: 0.01}
+  penalties: {boundary: 100.0, obstacle: 100.0, speed: 10.0, steer: 10.0}
+  entropy_coef: 0.01
+
+train:
+  horizon: 40
+  batch_size: 8
+  num_instances: 256
+  iterations: 200
+  lr_policy: 0.0003
+  lr_cost: 0.003
+  lr_temperature: 0.003
+  weight_decay: 0.0
+  grad_clip: 3.0        # repo value
+  init_perturbation:
+    lateral_m: 0.3
+    heading_rad: 0.2
+    speed_min: 1.0
+    speed_max: 5.0
+    steer_rad: 0.1
+    yaw_rate: 0.5
+    slip: 0.02
+  checkpoint_every: 50
+  eval_every: 0
+
+eval:
+  max_lap_time: 60.0

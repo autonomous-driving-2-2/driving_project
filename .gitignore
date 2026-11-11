@@ -1,0 +1,27 @@
+# race_stack은 별도 저장소(misys-forza-2026)로 관리
+race_stack/
+
+# 학습·실험 결과물
+**/runs/
+**/race_result/
+tuning/instances/
+tuning/results/
+tuning/view/*
+!tuning/view/pp_tln/
+tuning/STOP
+
+# 체크포인트는 실행용 하나만
+*.pt
+!mppi_planner/checkpoint.pt
+
+# 캐시·로그
+__pycache__/
+*.pyc
+*.log
+roslog/
+.vscode/
+
+# 내부 문서·메모는 공유하지 않음 (루트 README만)
+*.md
+!/README.md
+tuning/specs/

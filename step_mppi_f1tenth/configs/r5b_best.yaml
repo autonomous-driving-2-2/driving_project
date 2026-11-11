@@ -1,0 +1,82 @@
+# r5b (tuning campaign 2026-10-22): best config so far — 40 test laps 0.725 success, 8.77 s clean lap.
+# = v3_base + r2_common + r3_common + r4d_base + r5b_base + val_common merged (see runs/campaign/NOTES.md).
+# Load on top of:  configs/default.yaml configs/provisional_test.yaml
+model:
+  actuator: gym_pid
+adapter:
+  speed_integration_base: pid_inverse
+  speed_cmd_max: 10.5
+observation:
+  lidar:
+    source: reprojected
+    channels:
+    - walls
+    - obstacles
+    norm_range: 8.0
+step_mppi:
+  cost_features:
+  - lateral_sq
+  - heading_sq
+  - speed_sq
+  - accel_sq
+  - ddelta_sq
+  - wall_fp_sq
+  - obstacle_fp_sq
+  feature_scales:
+    lateral_sq: 0.25
+    heading_sq: 0.25
+    speed_sq: 4.0
+    accel_sq: 25.0
+    ddelta_sq: 4.0
+    wall_fp_sq: 0.01
+    obstacle_fp_sq: 0.01
+  obstacle_margin: 0.15
+  wall_margin: 0.08
+objective:
+  reference_mode: time_indexed
+  reference_speed_scale: 0.75
+  Q:
+    pos: 0.3
+    heading: 0.2
+    speed: 0.2
+    progress: 0.0
+  R:
+    a: 0.001
+    ddelta: 0.1
+  penalties:
+    boundary: 0.0
+    obstacle: 0.0
+    speed: 10.0
+    steer: 10.0
+    obstacle_fp: 300.0
+    wall_fp: 300.0
+    obstacle_lat: 100.0
+  obstacle_margin: 0.15
+  wall_margin: 0.25
+train:
+  horizon: 40
+  batch_size: 16
+  num_instances: 1024
+  iterations: 2500
+  lr_schedule: cosine
+  obstacle_ahead_prob: 0.6
+  obstacle_ahead_range:
+  - 1.0
+  - 7.0
+  init_perturbation:
+    lateral_m: 0.8
+    heading_rad: 0.4
+    speed_min: 0.0
+    speed_max: 8.0
+    steer_rad: 0.15
+    yaw_rate: 0.8
+    slip: 0.03
+  checkpoint_every: 250
+  refresh_every: 100
+  refresh_fraction: 0.25
+  eval_every: 250
+  compile: true
+eval:
+  seeds:
+  - 11
+  - 13
