@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """race_stack ROS2 시뮬레이션(또는 실차)에서 MPPI planner + Pure Pursuit 로 주행하는 노드.
 
-TLN(tln_inference)처럼 controller 자리를 대신한다: race_stack의 controller(head_to_head)는 띄우지 않는다.
+기본 모드에서는 TLN(tln_inference)처럼 controller 자리를 대신한다: race_stack의 controller(head_to_head)는 띄우지 않는다.
+
+    --cpp-pp: map 기준 /car_state/pose를 사용하고 /local_waypoints를 발행한다.
+    외부 PP만 /drive를 발행하고 이 노드는 해당 명령을 관측 이력에 사용한다.
 
     받는 토픽: /scan (LaserScan), /car_state/pose (PoseStamped, PF/EKF), /car_state/odom (Odometry)
     내는 토픽: /drive (AckermannDriveStamped), /mppi_planner/markers (MarkerArray, 시각화)
@@ -51,6 +54,54 @@ def speed_color(v, vmax=9.0):
     return rgba(min(1.0, 2 * t), min(1.0, 0.4 + t), max(0.0, 1.0 - 2 * t))
 
 
+def local_waypoints(xy, speeds, pose, offset, stamp):
+    """Convert ordered lidar-frame samples to map-frame PP waypoints."""
+    from f110_msgs.msg import Wpnt, WpntArray
+
+    xy = np.asarray(xy, dtype=float)
+    speeds = np.asarray(speeds, dtype=float)
+    if xy.ndim != 2 or xy.shape[1] != 2 or len(xy) < 2 or speeds.shape != (len(xy),):
+        raise ValueError("expected two or more XY samples with one speed each")
+    if not np.isfinite(xy).all() or not np.isfinite(speeds).all():
+        raise ValueError("non-finite planned path")
+    # Include the base origin; World.observe uses a forward-aligned lidar.
+    local = np.vstack(([0., 0.], xy + [offset, 0.]))
+    speed = np.r_[speeds[0], speeds]
+    keep = np.r_[True, np.linalg.norm(np.diff(local, axis=0), axis=1) > 1e-6]
+    local, speed = local[keep], speed[keep]
+    if len(local) < 3:
+        raise ValueError("insufficient distinct samples for curvature")
+    x, y, yaw = pose
+    co, si = math.cos(yaw), math.sin(yaw)
+    points = local @ np.array([[co, si], [-si, co]]) + [x, y]
+    segments = np.diff(points, axis=0)
+    length = np.linalg.norm(segments, axis=1)
+    distance = np.r_[0., np.cumsum(length)]
+    # Signed inverse circumradius from three consecutive points.
+    before, after = segments[:-1], segments[1:]
+    chord = np.linalg.norm(before + after, axis=1)
+    if np.any(chord < 1e-6) or np.any(length < 1e-6):
+        raise ValueError("degenerate planned path")
+    cross = before[:, 0]*after[:, 1] - before[:, 1]*after[:, 0]
+    middle = 2 * cross / (length[:-1] * length[1:] * chord)
+    curvature = np.r_[middle[0], middle, middle[-1]]
+    headings = np.unwrap(np.arctan2(segments[:, 1], segments[:, 0]))
+    heading = np.r_[headings[0], (headings[:-1]+headings[1:])/2, headings[-1]]
+    result = WpntArray()
+    result.header.frame_id = "map"
+    result.header.stamp = stamp
+    for i, (px, py) in enumerate(points):
+        w = Wpnt()
+        w.id = i
+        w.x_m, w.y_m = float(px), float(py)
+        w.s_m = float(distance[i])
+        w.vx_mps = float(max(0., speed[i]))
+        w.psi_rad = float(math.atan2(math.sin(heading[i]), math.cos(heading[i])))
+        w.kappa_radpm = float(curvature[i])
+        result.wpnts.append(w)
+    return result
+
+
 class MppiPlannerNode:
     def __init__(self, node, a):
         self.node = node
@@ -76,7 +127,15 @@ class MppiPlannerNode:
         self.gt = None
         if a.debug:
             node.create_subscription(PoseStamped, "/car_state/pose_GT", self.on_gt, 10)
-        self.drive_pub = node.create_publisher(AckermannDriveStamped, a.drive_topic, 10)
+        self.drive_pub = None
+        self.waypoint_pub = None
+        self.last_command = (0.0, 0.0)
+        if a.cpp_pp:
+            from f110_msgs.msg import WpntArray
+            self.waypoint_pub = node.create_publisher(WpntArray, "/local_waypoints", 10)
+            node.create_subscription(AckermannDriveStamped, a.drive_topic, self.on_drive, 10)
+        else:
+            self.drive_pub = node.create_publisher(AckermannDriveStamped, a.drive_topic, 10)
         self.mk_pub = node.create_publisher(MarkerArray, "/mppi_planner/markers", 10)
         node.create_timer(self.dt, self.tick)
         self.n_tick = 0
@@ -89,6 +148,9 @@ class MppiPlannerNode:
     def on_pose(self, m: PoseStamped):
         p = m.pose
         self.pose = (p.position.x, p.position.y, yaw_of(p.orientation))
+
+    def on_drive(self, m: AckermannDriveStamped):
+        self.last_command = (m.drive.speed, m.drive.steering_angle)
 
     def on_gt(self, m: PoseStamped):
         p = m.pose
@@ -120,15 +182,26 @@ class MppiPlannerNode:
         self.prev_bv, self.prev_t = bv, now
 
         obs = self.world.observe((x, y, yaw), (vx, vy), self.scan, np.array(self.hist), acc)
-        steer, speed, info = act(self.planner, self.pp, obs)
+        if self.waypoint_pub is not None:
+            xy, speeds = self.planner.plan(obs)
+            try:
+                points = local_waypoints(xy, speeds, self.pose, self.world.offset,
+                                         self.node.get_clock().now().to_msg())
+            except ValueError as exc:
+                self.node.get_logger().error(str(exc), throttle_duration_sec=2.0)
+                return
+            self.waypoint_pub.publish(points)
+            info = {"path_xy": xy, "path_v": speeds}
+            speed, steer = self.last_command
+        else:
+            steer, speed, info = act(self.planner, self.pp, obs)
+            msg = AckermannDriveStamped()
+            msg.header.stamp = self.node.get_clock().now().to_msg()
+            msg.header.frame_id = "base_link"
+            msg.drive.steering_angle = float(steer)
+            msg.drive.speed = float(speed)
+            self.drive_pub.publish(msg)
         self.hist.append((speed, steer))
-
-        msg = AckermannDriveStamped()
-        msg.header.stamp = self.node.get_clock().now().to_msg()
-        msg.header.frame_id = "base_link"
-        msg.drive.steering_angle = float(steer)
-        msg.drive.speed = float(speed)
-        self.drive_pub.publish(msg)
         self.lat_ms.append((time.perf_counter() - t0) * 1e3)
 
         self.publish_markers(info, obs)
@@ -178,11 +251,12 @@ class MppiPlannerNode:
         mk.colors = [speed_color(s) for s in vs]
         arr.markers.append(mk)
 
-        mk = self.marker(Marker.SPHERE, "lookahead", stamp)
-        mk.pose.position.x, mk.pose.position.y, mk.pose.position.z = float(info["target"][0]), float(info["target"][1]), 0.3
-        mk.scale.x = mk.scale.y = mk.scale.z = 0.16
-        mk.color = rgba(0.1, 1.0, 1.0)
-        arr.markers.append(mk)
+        if "target" in info:
+            mk = self.marker(Marker.SPHERE, "lookahead", stamp)
+            mk.pose.position.x, mk.pose.position.y, mk.pose.position.z = float(info["target"][0]), float(info["target"][1]), 0.3
+            mk.scale.x = mk.scale.y = mk.scale.z = 0.16
+            mk.color = rgba(0.1, 1.0, 1.0)
+            arr.markers.append(mk)
 
         mk = self.marker(Marker.POINTS, "detected_obstacles", stamp)
         mk.scale.x = mk.scale.y = 0.05
@@ -192,6 +266,8 @@ class MppiPlannerNode:
         self.mk_pub.publish(arr)
 
     def stop(self):
+        if self.drive_pub is None:
+            return
         msg = AckermannDriveStamped()
         msg.drive.speed = 0.0
         self.drive_pub.publish(msg)
@@ -209,6 +285,7 @@ def main():
     ap.add_argument("--pose-topic", dest="pose_topic", default="/car_state/pose")
     ap.add_argument("--odom-topic", dest="odom_topic", default="/car_state/odom")
     ap.add_argument("--drive-topic", dest="drive_topic", default="/drive")
+    ap.add_argument("--cpp-pp", action="store_true", help="Publish map-frame /local_waypoints for the external C++ PP controller")
     ap.add_argument("--samples", type=int, default=32, help="RViz에 그릴 샘플 경로 수 (0 = 안 그림)")
     ap.add_argument("--threads", type=int, default=2)
     ap.add_argument("--debug", type=int, default=0, help="처음 N 스텝 상태를 매 스텝 로그")
