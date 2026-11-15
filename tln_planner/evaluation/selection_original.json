@@ -1,0 +1,27 @@
+{
+  "selected_config": {
+    "name": "dynamic_creep_h0.45_speed1.04",
+    "family": "dynamic",
+    "horizon": 0.45,
+    "boost": 1.04,
+    "margin": 0.015,
+    "speeds": [
+      0.0,
+      0.5,
+      1.0,
+      1.5,
+      2.5,
+      4.0
+    ]
+  },
+  "validation_passed": true,
+  "code_sha256": {
+    "lidar_dynamic_guard.py": "27c44d4a411ad806c16ef4a0d3fadadf7e611b9f7024a9617873aff0f17a9ff6",
+    "search_hybrid_racing.py": "927d795a0426df3b9b55fa48bb12dea082718ef1e6cc726e3f4d5d2edf1feb1b",
+    "search_dynamic_racing.py": "c68717306afe06dd10c961b3a545dd874e90d80f9bd295f72a35c6d3f17cb230",
+    "mppi_tln_bridge.py": "a7ecd50b89f7859d5db5bca2049c872a02d6d981a1a6dd38c35fd97cf2f03d5f",
+    "evaluate.py": "8c31f1de06ff3c0f5fe93869fbc1c7b05bc7570d748d09a9103e58e8597ad648",
+    "sim.py": "8f680fa25066b0bdd35277f03a762e04c234f7ff419d85d98807a8d970141dbc"
+  },
+  "selection_basis": "development and prospectively selected validation only; heldout not read"
+}

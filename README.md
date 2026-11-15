@@ -12,7 +12,8 @@ forza_ws/
 ├── mppi_planner/        # 실행용 MPPI 플래너 (checkpoint.pt 포함)
 ├── mppi_base_planner/   # 플래너 학습·평가 코드
 ├── step_mppi_f1tenth/   # Step-MPPI 구현
-└── tuning/              # 파라미터 튜닝 도구
+├── tuning/              # 파라미터 튜닝 도구
+└── tln_planner/         # MPPI 예측 필터·TLN 예외상황 대응 (양진우)
 ```
 
 ```bash
@@ -46,6 +47,10 @@ ros2 launch race_manager race_manager_launch.xml map_name:=hyhall12 seed:=2026 n
 cd /home/misys/forza_ws/mppi_planner
 python3 ros_node.py
 ```
+
+## TLN 예외상황 대응
+
+`tln_planner/`에서 MPPI 명령의 충돌 위험을 확인하고 TLN 등 대안 명령을 선택합니다. 실행 방법과 평가 범위는 [tln_planner/README.md](tln_planner/README.md)에 정리했습니다. 기존 MPPI/TLN 가중치는 유지하며, 이 노드를 사용할 때는 다른 `/drive` 발행 제어기를 함께 실행하지 않습니다.
 
 ## 작업 규칙
 
