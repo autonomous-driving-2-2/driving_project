@@ -2,5 +2,3 @@
 cost:
   params:
     raceline_lat_ramp: 0.0
-    obstacle_speed_weight: 3.0
-    obstacle_speed_per_v: 0.1     # 장애물 점 여유 = 0.3 + 0.1·v

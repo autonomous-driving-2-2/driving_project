@@ -4,6 +4,7 @@
     source /opt/ros/humble/setup.bash
     cd /home/misys/forza_ws/mppi_base_planner
     python3 rviz_view.py --run runs/<name> --seed 2026 --laps 10
+    python3 rviz_view.py --run runs/<name> --ckpt <ckpt>.pt --map berlin --gap --hold-bonus 20 --K 128
     rviz2 -d configs/mppi_base.rviz            # 다른 터미널 (source 후)
 
 시각화 전용: ROS는 제어 루프에 들어가지 않는다. 토픽 /mppi_base/*, 프레임 mppi_base/*.
@@ -11,7 +12,8 @@
     /mppi_base/scan     LaserScan      Gym 원시 스캔 1080빔
     /mppi_base/markers  MarkerArray    레이스라인, 장애물, 차, 지나온 길(색=속도), 링(동심원),
                                        샘플 경로 상위 N개(진할수록 가중치 큼), 최종 경로(색=목표 속도),
-                                       PP lookahead 점, 검출 장애물 점, 충돌 표시, 상태 글자
+                                       PP lookahead 점, 충돌 표시, 상태 글자,
+                                       --gap: 그룹별 후보 경로 (회색 = 다른 그룹, 노랑 = 직전 그룹 후보)
 """
 
 import argparse
@@ -36,6 +38,7 @@ from tf2_ros import TransformBroadcaster
 from visualization_msgs.msg import Marker, MarkerArray
 
 from evaluate import Planner, evaluate
+from gap_select import GapSelector
 from mppi_sampling import polar_to_xy
 from train import load_planner
 
@@ -190,6 +193,22 @@ class Viz:
                     mk.colors += [c, c]
         arr.markers.append(mk)
 
+        # 그룹 선택(--gap): 그룹별 후보 경로. 고른 것은 아래 plan 선
+        mk = self.marker(Marker.LINE_LIST, "groups", LASER, stamp)
+        mk.scale.x = 0.03
+        sel = getattr(planner, "selector", None)
+        if sel is not None and "group_means" in sel.last:
+            gxy = polar_to_xy(sel.last["group_means"][:, :, 0], planner.cost.radii).numpy()
+            for g, pts in enumerate(gxy):
+                if g == sel.last["best"]:
+                    continue
+                c = rgba(1.0, 0.9, 0.1, 0.9) if g == sel.last["hold"] else rgba(0.7, 0.7, 0.7, 0.7)
+                verts = np.vstack([[0.0, 0.0], pts])
+                for a, b in zip(verts[:-1], verts[1:]):
+                    mk.points += [Point(x=float(a[0]), y=float(a[1]), z=0.28), Point(x=float(b[0]), y=float(b[1]), z=0.28)]
+                    mk.colors += [c, c]
+        arr.markers.append(mk)
+
         # 최종 경로 (가중평균, 색 = 목표 속도)
         pi = info["info"]
         verts = np.vstack([[0.0, 0.0], pi["path_xy"]])
@@ -210,14 +229,6 @@ class Viz:
         mk.pose.position.x, mk.pose.position.y, mk.pose.position.z = float(pi["target"][0]), float(pi["target"][1]), 0.3
         mk.scale.x = mk.scale.y = mk.scale.z = 0.16
         mk.color = rgba(0.1, 1.0, 1.0)
-        arr.markers.append(mk)
-
-        # 검출된 장애물 점
-        obs = info["obs"]
-        mk = self.marker(Marker.POINTS, "detected", LASER, stamp)
-        mk.scale.x = mk.scale.y = 0.05
-        mk.color = rgba(1.0, 0.1, 0.6)
-        mk.points = [Point(x=float(a), y=float(b), z=0.12) for a, b in obs["obs"][obs["obs_mask"]]]
         arr.markers.append(mk)
 
         arr.markers.append(Marker(ns="events", action=Marker.DELETEALL))
@@ -260,14 +271,39 @@ def main():
     ap.add_argument("--mode", default="mppi", choices=["mppi", "mean"])
     ap.add_argument("--obstacles", type=int, default=9, help="랩마다 놓을 장애물 수 (0 = 장애물 없음)")
     ap.add_argument("--pp", nargs="*", default=[], help="PP 파라미터 덮어쓰기 key=value (기본: 학습 설정 그대로)")
+    ap.add_argument("--map", default=None, help="주행할 맵 (기본: 학습 설정의 첫 맵)")
+    ap.add_argument("--controller", default=None, choices=["python", "cpp_pp"], help="PP 종류 (기본: 학습 설정)")
+    ap.add_argument("--cpp", nargs="*", default=[], help="C++ PP 포팅판 파라미터 덮어쓰기 key=value (예: m_l1=0.45)")
+    ap.add_argument("--lam", type=float, default=None, help="MPPI 온도 λ 덮어쓰기 (기본: 체크포인트 값)")
+    ap.add_argument("--K", type=int, default=None, help="MPPI 샘플 수 덮어쓰기")
+    ap.add_argument("--cost-p", nargs="*", default=[], help="PathCost 파라미터 덮어쓰기 name=value (예: bubble_radius=0.25)")
+    ap.add_argument("--cost-w", nargs="*", default=[], help="PathCost 가중치 덮어쓰기 name=value (예: collision=3)")
+    ap.add_argument("--gap", action="store_true", help="그룹 선택 MPPI (gap_select.py)")
+    ap.add_argument("--hold-bonus", type=float, default=5.0, help="직전 선택 그룹 cost 가산점")
+    ap.add_argument("--gap-jump", type=float, default=0.3, help="덩어리 경계: 이웃 빔 거리 차 [m]")
     a = ap.parse_args()
     torch.set_num_threads(2)
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
     run = Path(a.run)
-    world, model, cost, log_lam, pp, ck, cfg = load_planner(run, a.ckpt, a.pp)
-    planner = Planner(model, cost, log_lam, cfg["planner"]["K_eval"], mode=a.mode,
-                      sigma_min=cfg["planner"].get("sigma_min"), noise=cfg["planner"].get("noise", "iid"))
-    print(f"checkpoint {ck}")
+    world, model, cost, log_lam, pp, ck, cfg = load_planner(run, a.ckpt, a.pp, map_name=a.map, controller=a.controller)
+    if a.cpp:
+        from train import make_pp
+        cfg["cpp_pp"] = dict(cfg.get("cpp_pp", {})) | {k: yaml.safe_load(v) for k, v in (kv.split("=") for kv in a.cpp)}
+        pp = make_pp(cfg, world)
+    if a.lam is not None:
+        log_lam = torch.tensor(math.log(a.lam))
+    for kv in a.cost_p:
+        k, v = kv.split("=")
+        assert hasattr(cost, k), f"PathCost에 {k} 없음"
+        setattr(cost, k, yaml.safe_load(v))
+    for kv in a.cost_w:
+        k, v = kv.split("=")
+        cost.w[cost.features.index(k)] = float(v)
+    selector = GapSelector(cost.radii, world.beam_angles, a.gap_jump, a.hold_bonus) if a.gap else None
+    planner = Planner(model, cost, log_lam, a.K or cfg["planner"]["K_eval"], mode=a.mode,
+                      sigma_min=cfg["planner"].get("sigma_min"), noise=cfg["planner"].get("noise", "iid"),
+                      selector=selector)
+    print(f"checkpoint {ck}  map {world.map_name}  controller {cfg.get('controller', 'python')}  gap {a.gap}  cpp {cfg.get('cpp_pp', {})}")
 
     rclpy.init()
     node = rclpy.create_node("mppi_base_viz")

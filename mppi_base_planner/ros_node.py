@@ -143,7 +143,7 @@ class MppiPlannerNode:
             gt = "" if self.gt is None else f" gt ({self.gt[0]:.2f}, {self.gt[1]:.2f}, {math.degrees(self.gt[2]):.0f}°)"
             self.node.get_logger().info(
                 f"[{self.n_tick}] pf ({x:.2f}, {y:.2f}, {math.degrees(yaw):.0f}°){gt} v {v:.2f} cmd {speed:.2f} "
-                f"steer {steer:+.3f} rl_y {obs['rl'][1:8:2, 1].round(2)} th {th[:6]} nobs {int(obs['obs_mask'].sum())} "
+                f"steer {steer:+.3f} rl_y {obs['rl'][1:8:2, 1].round(2)} th {th[:6]} "
                 f"scan_min {np.nanmin(self.scan):.2f}")
         if self.n_tick % 100 == 0:
             self.node.get_logger().info(f"v {v:.2f} cmd {speed:.2f} steer {steer:+.3f} "
@@ -187,12 +187,6 @@ class MppiPlannerNode:
         mk.pose.position.x, mk.pose.position.y, mk.pose.position.z = float(info["target"][0]), float(info["target"][1]), 0.3
         mk.scale.x = mk.scale.y = mk.scale.z = 0.16
         mk.color = rgba(0.1, 1.0, 1.0)
-        arr.markers.append(mk)
-
-        mk = self.marker(Marker.POINTS, "detected_obstacles", stamp)
-        mk.scale.x = mk.scale.y = 0.05
-        mk.color = rgba(1.0, 0.1, 0.6)
-        mk.points = [Point(x=float(a), y=float(b), z=0.12) for a, b in obs["obs"][obs["obs_mask"]]]
         arr.markers.append(mk)
         self.mk_pub.publish(arr)
 

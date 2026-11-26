@@ -107,6 +107,24 @@ class MppiPlannerNode:
         self.node = node
         torch.set_num_threads(a.threads)
         self.world, self.planner, self.pp, cfg = load(a.config, a.checkpoint, a.race_stack, a.pp)
+        if a.lam is not None:
+            self.planner.log_lam = torch.tensor(math.log(a.lam))   # MPPI 온도 λ 덮어쓰기
+        if a.K is not None:
+            self.planner.K = a.K                                   # MPPI 샘플 수 덮어쓰기
+        c = self.planner.cost
+        if a.bubble_radius is not None:
+            c.bubble_radius = a.bubble_radius
+        if a.collision_margin is not None:
+            c.collision_margin = a.collision_margin
+        if a.collision_w is not None:
+            c.w[c.features.index("collision")] = a.collision_w
+        node.get_logger().info(f"MPPI K {self.planner.K} bubble {c.bubble_radius} collision margin {c.collision_margin} "
+                               f"w {float(c.w[c.features.index('collision')]):.2f}")
+        node.get_logger().info(f"MPPI lambda {float(self.planner.log_lam.exp()):.2f}")
+        if a.gap:
+            from gap_select import GapSelector
+            self.planner.selector = GapSelector(self.planner.cost.radii, self.world.beam_angles, a.gap_jump, a.hold_bonus)
+            node.get_logger().info(f"gap select ON (jump {a.gap_jump} m, hold_bonus {a.hold_bonus})")
         self.dt = self.world.dt
         self.n_samples = a.samples
         node.get_logger().info(f"planner {a.checkpoint} (K {self.planner.K}, noise {self.planner.noise}, "
@@ -211,7 +229,7 @@ class MppiPlannerNode:
             gt = "" if self.gt is None else f" gt ({self.gt[0]:.2f}, {self.gt[1]:.2f}, {math.degrees(self.gt[2]):.0f}°)"
             self.node.get_logger().info(
                 f"[{self.n_tick}] pf ({x:.2f}, {y:.2f}, {math.degrees(yaw):.0f}°){gt} v {v:.2f} cmd {speed:.2f} "
-                f"steer {steer:+.3f} rl_y {obs['rl'][1:8:2, 1].round(2)} th {th[:6]} nobs {int(obs['obs_mask'].sum())} "
+                f"steer {steer:+.3f} rl_y {obs['rl'][1:8:2, 1].round(2)} th {th[:6]} "
                 f"scan_min {np.nanmin(self.scan):.2f}")
         if self.n_tick % 100 == 0:
             self.node.get_logger().info(f"v {v:.2f} cmd {speed:.2f} steer {steer:+.3f} "
@@ -243,6 +261,22 @@ class MppiPlannerNode:
                     mk.colors += [c, c]
             arr.markers.append(mk)
 
+        sel = getattr(pl, "selector", None)
+        if sel is not None and "group_means" in sel.last:
+            # 그룹별 후보 경로 (고른 것 = 아래 plan 선). 노랑 = 직전 그룹 유지 후보, 회색 = 나머지
+            gxy = polar_to_xy(sel.last["group_means"][:, :, 0], pl.cost.radii).numpy()
+            mk = self.marker(Marker.LINE_LIST, "groups", stamp)
+            mk.scale.x = 0.03
+            for g, pts in enumerate(gxy):
+                if g == sel.last["best"]:
+                    continue
+                c = rgba(1.0, 0.9, 0.1, 0.9) if g == sel.last["hold"] else rgba(0.7, 0.7, 0.7, 0.7)
+                verts_g = np.vstack([[0.0, 0.0], pts])
+                for p0, p1 in zip(verts_g[:-1], verts_g[1:]):
+                    mk.points += [Point(x=float(p0[0]), y=float(p0[1]), z=0.28), Point(x=float(p1[0]), y=float(p1[1]), z=0.28)]
+                    mk.colors += [c, c]
+            arr.markers.append(mk)
+
         verts = np.vstack([[0.0, 0.0], info["path_xy"]])
         vs = np.concatenate([info["path_v"][:1], info["path_v"]])
         mk = self.marker(Marker.LINE_STRIP, "plan", stamp)
@@ -258,11 +292,6 @@ class MppiPlannerNode:
             mk.color = rgba(0.1, 1.0, 1.0)
             arr.markers.append(mk)
 
-        mk = self.marker(Marker.POINTS, "detected_obstacles", stamp)
-        mk.scale.x = mk.scale.y = 0.05
-        mk.color = rgba(1.0, 0.1, 0.6)
-        mk.points = [Point(x=float(a), y=float(b), z=0.12) for a, b in obs["obs"][obs["obs_mask"]]]
-        arr.markers.append(mk)
         self.mk_pub.publish(arr)
 
     def stop(self):
@@ -271,6 +300,11 @@ class MppiPlannerNode:
         msg = AckermannDriveStamped()
         msg.drive.speed = 0.0
         self.drive_pub.publish(msg)
+
+
+def _opt(cast):
+    """런치에서 'none'(기본값)이면 덮어쓰지 않음 → 체크포인트/설정 값 그대로."""
+    return lambda x: None if str(x).lower() in ("none", "") else cast(x)
 
 
 def main():
@@ -286,6 +320,15 @@ def main():
     ap.add_argument("--odom-topic", dest="odom_topic", default="/car_state/odom")
     ap.add_argument("--drive-topic", dest="drive_topic", default="/drive")
     ap.add_argument("--cpp-pp", action="store_true", help="Publish map-frame /local_waypoints for the external C++ PP controller")
+    ap.add_argument("--gap", type=lambda x: str(x).lower() in ("1", "true", "yes"), default=False,
+                    help="그룹 선택 MPPI (gap_select.py): 장애물 좌/우 그룹별 가중평균 후 최선 (true/false)")
+    ap.add_argument("--K", type=_opt(int), default=None, help="MPPI 샘플 수 덮어쓰기 (기본: config K_eval)")
+    ap.add_argument("--bubble-radius", dest="bubble_radius", type=_opt(float), default=None, help="bubble 반지름 [m] 덮어쓰기")
+    ap.add_argument("--collision-margin", dest="collision_margin", type=_opt(float), default=None, help="collision 여유 [m] 덮어쓰기")
+    ap.add_argument("--collision-w", dest="collision_w", type=_opt(float), default=None, help="collision 가중치 덮어쓰기")
+    ap.add_argument("--lam", type=_opt(float), default=None, help="MPPI 온도 λ 덮어쓰기 (기본: 체크포인트 값)")
+    ap.add_argument("--hold-bonus", dest="hold_bonus", type=float, default=5.0, help="직전 선택 그룹 cost 가산점")
+    ap.add_argument("--gap-jump", dest="gap_jump", type=float, default=0.3, help="덩어리 경계: 이웃 빔 거리 차 [m]")
     ap.add_argument("--samples", type=int, default=32, help="RViz에 그릴 샘플 경로 수 (0 = 안 그림)")
     ap.add_argument("--threads", type=int, default=2)
     ap.add_argument("--debug", type=int, default=0, help="처음 N 스텝 상태를 매 스텝 로그")

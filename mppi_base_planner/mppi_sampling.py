@@ -9,7 +9,6 @@ FEATURES = (
     "raceline_lat",   # 레이스라인 추종: 각 점과 레이스라인 사이 횡거리²
     "raceline_speed", # 레이스라인 추종: 각 점의 v와 레이스라인 v 차이²
     "collision",      # 장애물·벽: 경로 선분이 라이다 점에서 margin 안으로 들어온 양²
-    "obstacle_lat",   # 장애물: 레이스라인 횡방향으로 장애물에 가까이 붙은 양²
     "curvature",      # 동역학: 곡률이 최소 회전반경 한계를 넘은 양²
     "lat_accel",      # 동역학: 횡가속도 v²κ가 한계를 넘은 양²
     "long_accel",     # 동역학: 링 사이 속도 변화에 필요한 가감속이 한계를 넘은 양²
@@ -20,7 +19,7 @@ FEATURES = (
 
 # 각 항목을 대략 같은 크기로 맞추는 고정 스케일 (값 / scale). 학습되는 건 가중치뿐이고 이건 단위 정규화용.
 DEFAULT_SCALES = {
-    "raceline_lat": 0.25, "raceline_speed": 4.0, "collision": 0.01, "obstacle_lat": 0.05,
+    "raceline_lat": 0.25, "raceline_speed": 4.0, "collision": 0.01,
     "curvature": 1.0, "lat_accel": 4.0, "long_accel": 4.0,
     "smooth_theta": 0.05, "smooth_v": 1.0, "speed_reward": 1.0,
 }
@@ -34,38 +33,56 @@ def polar_to_xy(theta: torch.Tensor, radii: torch.Tensor) -> torch.Tensor:
     return torch.stack([radii * torch.cos(theta), radii * torch.sin(theta)], dim=-1)
 
 
-def project_on_raceline(p: torch.Tensor, rl: torch.Tensor):
-    """점들을 차 기준 레이스라인 꺾은선(k개 점)에 투영.
+def project_on_raceline(points: torch.Tensor, raceline: torch.Tensor):
+    """점들을 차 앞쪽 레이스라인 조각(k개 점을 이은 꺾은선)에 수직으로 내려서 (s, d) 좌표를 구한다.
 
-    p: (B, ..., 2) 차 기준 점, rl: (B, k, 3) 차 기준 레이스라인 (x, y, v)
-    반환 (모두 (B, ...)):
-      s     — 레이스라인 첫 점부터 투영점까지의 호 길이
-      d     — 가장 가까운 선분 기준 부호 있는 횡거리 (왼쪽 +)
-      dist2 — 가장 가까운 선분까지의 거리²
-      v_ref — 투영점에서 선형 보간한 레이스라인 속도
+    좌표계: 모두 "차 기준" = 라이다 좌표계 (원점 = 라이다 위치, +x = 차 정면, +y = 차 왼쪽, 단위 m).
+
+    입력
+      points   (B, ..., 2)  투영할 점들의 (x, y). B = 배치(동시에 계산하는 차 상태 수).
+                            가운데 "..." 은 아무 모양이나 됨. 호출하는 곳은 두 군데:
+                              - 경로 점:   (B, K, n, 2)  K = MPPI 샘플 경로 수, n = 링 수(경로 점 수)
+                              - 장애물 점: (B, M, 2)     M = 라이다로 검출한 장애물 점 최대 개수
+      raceline (B, k, 3)    차 앞쪽 레이스라인 k개 점 (x, y, v). 관측의 "rl" 그대로
+                            (environment.World.observe: 차 위치를 레이스라인에 투영한 s0에서
+                             -0.5 m부터 0.5 m 간격으로 k=16개, 즉 차 뒤 0.5 m ~ 앞 7 m).
+                            v = 그 점의 레이스라인 목표 속도 [m/s].
+                            이웃한 두 점을 이은 선분 k-1개가 레이스라인 꺾은선이다.
+
+    반환 (모두 points에서 마지막 2를 뺀 모양 (B, ...)):
+      s     — 레이스라인 첫 점(raceline[:, 0])부터 투영점까지 꺾은선을 따라 잰 거리 [m] (진행 방향 좌표)
+      d     — 가장 가까운 선분에서 잰 부호 있는 횡거리 [m] (진행 방향 기준 왼쪽 +, 오른쪽 -)
+      dist2 — 가장 가까운 선분까지의 거리² [m²] (선분 끝을 넘어가면 끝점까지 거리라 d²와 다를 수 있음)
+      v_ref — 투영점에서 선분 양 끝 속도를 선형 보간한 레이스라인 속도 [m/s]
     """
-    B, shape = p.shape[0], p.shape[1:-1]
-    q = p.reshape(B, -1, 1, 2)                                   # (B, P, 1, 2)
-    a = rl[:, :-1, :2].unsqueeze(1)                              # (B, 1, k-1, 2) 선분 시작점
-    ab = (rl[:, 1:, :2] - rl[:, :-1, :2]).unsqueeze(1)           # (B, 1, k-1, 2) 선분 방향
-    len2 = (ab ** 2).sum(-1).clamp_min(1e-9)                     # (B, 1, k-1)
-    aq = q - a                                                   # (B, P, k-1, 2)
-    t = ((aq * ab).sum(-1) / len2).clamp(0.0, 1.0)               # 선분 위 투영 위치 (0~1)
-    dist2_all = ((aq - t.unsqueeze(-1) * ab) ** 2).sum(-1)       # (B, P, k-1)
-    idx = dist2_all.argmin(-1, keepdim=True)                     # 가장 가까운 선분 (미분 대상 아님)
+    batch, mid_shape = points.shape[0], points.shape[1:-1]       # mid_shape = 위의 "..." 부분
+    # 점 차원을 하나로 펴고(P = "..."의 원소 수), 선분 차원과 브로드캐스트되도록 축 하나 추가
+    pt = points.reshape(batch, -1, 1, 2)                                         # (B, P, 1, 2)
+    seg_start_xy = raceline[:, :-1, :2].unsqueeze(1)                             # (B, 1, k-1, 2) 선분 시작점 A
+    seg_vec = (raceline[:, 1:, :2] - raceline[:, :-1, :2]).unsqueeze(1)          # (B, 1, k-1, 2) 선분 벡터 A→B
+    seg_len2 = (seg_vec ** 2).sum(-1).clamp_min(1e-9)                            # (B, 1, k-1) 선분 길이²
+    start_to_pt = pt - seg_start_xy                                              # (B, P, k-1, 2) 벡터 A→점
 
-    cross = ab[..., 0] * aq[..., 1] - ab[..., 1] * aq[..., 0]
-    d = (cross / len2.sqrt()).gather(-1, idx).squeeze(-1)
-    dist2 = dist2_all.gather(-1, idx).squeeze(-1)
-    t = t.gather(-1, idx).squeeze(-1)
+    # 점을 각 선분 위로 내린 위치 t (0 = A, 1 = B). 선분 밖으로 나가면 끝점으로 자름
+    t_on_seg = ((start_to_pt * seg_vec).sum(-1) / seg_len2).clamp(0.0, 1.0)      # (B, P, k-1)
+    # 점과 선분 위 가장 가까운 점 (A + t·AB) 사이 거리², 모든 선분에 대해
+    dist2_each_seg = ((start_to_pt - t_on_seg.unsqueeze(-1) * seg_vec) ** 2).sum(-1)  # (B, P, k-1)
+    nearest_seg = dist2_each_seg.argmin(-1, keepdim=True)                       # (B, P, 1) 가장 가까운 선분 번호 (미분 대상 아님)
 
-    idx = idx.squeeze(-1)                                        # (B, P)
-    seg_len = len2.squeeze(1).sqrt()                             # (B, k-1)
-    seg_start = F.pad(seg_len.cumsum(-1), (1, 0))[:, :-1]        # 각 선분 시작점의 호 길이
-    s = seg_start.gather(-1, idx) + t * seg_len.gather(-1, idx)
-    va, vb = rl[:, :-1, 2].gather(-1, idx), rl[:, 1:, 2].gather(-1, idx)
-    v_ref = va + t * (vb - va)
-    return tuple(z.reshape(B, *shape) for z in (s, d, dist2, v_ref))
+    # 부호 있는 횡거리 = (AB × A→점) / |AB|  (2D 외적: 점이 AB 왼쪽이면 +)
+    cross = seg_vec[..., 0] * start_to_pt[..., 1] - seg_vec[..., 1] * start_to_pt[..., 0]
+    d = (cross / seg_len2.sqrt()).gather(-1, nearest_seg).squeeze(-1)           # (B, P)
+    dist2 = dist2_each_seg.gather(-1, nearest_seg).squeeze(-1)                  # (B, P)
+    t_near = t_on_seg.gather(-1, nearest_seg).squeeze(-1)                       # (B, P) 가장 가까운 선분 위 위치
+
+    nearest_seg = nearest_seg.squeeze(-1)                                       # (B, P)
+    seg_len = seg_len2.squeeze(1).sqrt()                                        # (B, k-1) 선분 길이
+    seg_start_s = F.pad(seg_len.cumsum(-1), (1, 0))[:, :-1]                     # (B, k-1) 각 선분 시작점까지의 누적 거리
+    s = seg_start_s.gather(-1, nearest_seg) + t_near * seg_len.gather(-1, nearest_seg)
+    v_start = raceline[:, :-1, 2].gather(-1, nearest_seg)                       # 선분 시작점 속도
+    v_end = raceline[:, 1:, 2].gather(-1, nearest_seg)                          # 선분 끝점 속도
+    v_ref = v_start + t_near * (v_end - v_start)
+    return tuple(z.reshape(batch, *mid_shape) for z in (s, d, dist2, v_ref))
 
 
 def segment_point_dist(seg_a: torch.Tensor, seg_b: torch.Tensor, pts: torch.Tensor) -> torch.Tensor:
@@ -96,11 +113,6 @@ class PathCost(nn.Module):
                  bubble_radius: float = 0.0,         # 라이다 점 버블 반지름 [m] (0 = 끔)
                  block_cost: float = 1000.0,         # 버블 침범 샘플에 더하는 차단 cost
                  dyn_power: float = 2.0,             # 동역학 한계 초과량의 지수 (2 = 제곱, 1 = 선형: 폭발 방지)
-                 obstacle_speed_weight: float = 0.0, # 속도 의존 장애물 여유 항 가중치 (0 = 끔)
-                 obstacle_speed_margin: float = 0.3, #   여유 = margin + per_speed · v_i  (장애물 점까지, 벽은 제외)
-                 obstacle_speed_per_v: float = 0.06, #   → 빠를수록 장애물에서 멀리, 아니면 그 링 속도를 낮추도록
-                 obstacle_depth: float = 0.0,        # 검출 장애물 점 뒤(광선 방향)로 이 깊이까지 가상 점을 더해 버블 적용 [m]
-                                                     #   (라이다는 앞면만 봄. 0 = 끔)
                  kappa_mode: str = "menger",         # 곡률: "menger" 모든 구간 (첫 구간은 헤딩 접선 원호)
                                                      #   "robust" 원호 곡률 2|sinθ_i|/r_i (r_i ≥ kappa_min_r) 와
                                                      #   길이 ≥ kappa_min_seg 인 연속 구간의 세 점 곡률 중 큰 값
@@ -113,8 +125,13 @@ class PathCost(nn.Module):
                  accel_dist: str = "segment",        # 가감속 거리: "segment" 선분 길이 / "radial" 링 반지름 차
                                                      #   (radial: 경로를 꺾어 거리를 늘리는 허점 제거)
                  collision_margin: float = 0.3,      # 경로 선분과 라이다 점 사이 최소 여유 [m] (차 반폭 + 여유)
-                 obs_lat_width: float = 0.5,         # 장애물과 횡방향으로 이 거리 안이면 페널티 [m]
-                 obs_lat_window: float = 1.0,        # 장애물 앞뒤(레이스라인 방향) 이 거리 안에서만 적용 [m]
+                 collision_v_ref: float = 0.0,       # >0: 속도 곱 collision
+                                                     #   collision_i = (collision_a + (v_i / v_ref)²) · relu(여유 − d_i)²
+                                                     #   가까워도 느리면 페널티가 작음 → 장애물(라이다 점) 근처에서 그 구간 감속 유도
+                                                     #   0 = 예전처럼 속도와 무관 relu(여유 − d_i)²
+                 collision_a: float = 0.2,           #   속도 곱 collision의 기본 배수 (정지해도 너무 붙는 건 약하게 막음)
+                 lat_accel_gamma: float = 1.0,       # lat_accel 링별 할인 γ^i (i = 0..n-1)
+                                                     #   먼 링은 다음 스텝에 다시 계획 → 덜 믿음. 1.0 = 예전과 같음
                  kappa_max: float = 1.35,            # tan(최대 조향 0.4189) / 휠베이스 0.33 [1/m]
                  a_lat_max: float = 8.0,             # 허용 횡가속도 [m/s²]
                  a_max: float = 9.51,                # 허용 가속 [m/s²] (Gym a_max)
@@ -133,11 +150,9 @@ class PathCost(nn.Module):
         self.kappa_mode, self.kappa_min_r, self.kappa_min_seg = kappa_mode, kappa_min_r, kappa_min_seg
         self.raceline_lat_ramp = raceline_lat_ramp
         self.near_arc_weight = near_arc_weight
-        self.obstacle_depth = obstacle_depth
-        self.obs_speed_w, self.obs_speed_m0, self.obs_speed_k = (obstacle_speed_weight, obstacle_speed_margin,
-                                                                 obstacle_speed_per_v)
         self.collision_margin = collision_margin
-        self.obs_lat_width, self.obs_lat_window = obs_lat_width, obs_lat_window
+        self.collision_v_ref, self.collision_a = collision_v_ref, collision_a
+        self.lat_accel_gamma = lat_accel_gamma
         self.kappa_max, self.a_lat_max = kappa_max, a_lat_max
         self.a_max, self.a_brake, self.v_max = a_max, a_brake, v_max
 
@@ -152,8 +167,6 @@ class PathCost(nn.Module):
           v0           (B,)       현재 자차 속도
           raceline     (B, k, 3)  차 기준 레이스라인 (x, y, v)
           scan         (B, 90)    라이다 거리 (벽 + 장애물 전부)
-          obstacles    (B, M, 2)  [선택] 따로 검출한 장애물 점 (차 기준)
-          obstacle_mask (B, M)    [선택] 유효한 장애물 점 표시
         """
         theta, v = samples[..., 0], samples[..., 1]
         B, K, n = theta.shape
@@ -165,7 +178,7 @@ class PathCost(nn.Module):
         out = {}
 
         # --- 레이스라인 추종 ---
-        s_p, d_p, dist2, v_ref = project_on_raceline(pts, ctx["raceline"])   # (B, K, n)
+        _, _, dist2, v_ref = project_on_raceline(pts, ctx["raceline"])       # (B, K, n)
         if self.raceline_lat_ramp > 0:
             ramp = (self.radii / self.radii[-1]) ** self.raceline_lat_ramp
             out["raceline_lat"] = (dist2 * ramp).sum(-1)
@@ -177,39 +190,11 @@ class PathCost(nn.Module):
         scan = ctx["scan"]
         lidar_xy = torch.stack([scan * torch.cos(self.beam_angles), scan * torch.sin(self.beam_angles)], -1)
         clearance = segment_point_dist(seg_a, seg_b, lidar_xy)                # (B, K, n)
-        out["collision"] = F.relu(self.collision_margin - clearance).pow(2).sum(-1)
-        bubble_clear = clearance
-        out["obstacle_speed"] = theta.new_zeros(B, K)
-        if ctx.get("obstacles") is not None and (self.obstacle_depth > 0 or self.obs_speed_w > 0):
-            ob = ctx["obstacles"]
-            ob = torch.where(ctx["obstacle_mask"][..., None], ob, torch.full_like(ob, 1e3))   # 무효 점은 멀리
-            obs_pts = ob
-            if self.obstacle_depth > 0:
-                # 장애물 뒷부분: 검출 점 p 를 광선 방향으로 depth/2, depth 만큼 민 가상 점
-                u = ob / ob.norm(dim=-1, keepdim=True).clamp_min(1e-6)
-                shadow = torch.cat([ob + u * self.obstacle_depth * 0.5, ob + u * self.obstacle_depth], dim=1)
-                bubble_clear = torch.minimum(clearance, segment_point_dist(seg_a, seg_b, shadow))
-                obs_pts = torch.cat([ob, shadow], dim=1)
-            if self.obs_speed_w > 0:
-                # 속도 의존 여유: 각 선분 끝 링 속도 v_i 에 비례해 장애물에서 더 멀리 (벽은 제외)
-                d_obs = segment_point_dist(seg_a, seg_b, obs_pts)                          # (B, K, n)
-                need = self.obs_speed_m0 + self.obs_speed_k * v
-                out["obstacle_speed"] = F.relu(need - d_obs).pow(2).sum(-1)
-        out["bubble"] = F.relu(self.bubble_radius - bubble_clear).pow(2).sum(-1)    # 가중합에는 안 들어감 (차단항)
-
-        # --- 장애물 횡방향 근접: 레이스라인 좌표(s, d)로 봐서 장애물 앞뒤 window 안에 있는 점이
-        #     장애물과 횡거리 width 안이면 페널티 (이전 MPPI의 lateral 페널티와 같은 방식) ---
-        if ctx.get("obstacles") is not None:
-            with torch.no_grad():
-                s_o, d_o, _, _ = project_on_raceline(ctx["obstacles"], ctx["raceline"])  # (B, M)
-            mask = ctx["obstacle_mask"].to(theta.dtype)[:, None, None]                    # (B, 1, 1, M)
-            ds = s_p.unsqueeze(-1) - s_o[:, None, None]                                   # (B, K, n, M)
-            dd = d_p.unsqueeze(-1) - d_o[:, None, None]
-            win = F.relu(1.0 - ds.abs() / self.obs_lat_window)    # 장애물에 가까운 구간일수록 1
-            over = F.relu(self.obs_lat_width - dd.abs())          # 횡으로 붙은 정도
-            out["obstacle_lat"] = (win * over ** 2 * mask).sum((-1, -2))
-        else:
-            out["obstacle_lat"] = theta.new_zeros(B, K)
+        near = F.relu(self.collision_margin - clearance).pow(2)               # (B, K, n) 선분 i (링 i-1 → i)
+        if self.collision_v_ref > 0:
+            near = (self.collision_a + (v / self.collision_v_ref) ** 2) * near   # v_i = 선분 끝 링 목표 속도
+        out["collision"] = near.sum(-1)
+        out["bubble"] = F.relu(self.bubble_radius - clearance).pow(2).sum(-1)       # 가중합에는 안 들어감 (차단항)
 
         # --- 동역학 가능성 ---
         # 선분별 곡률: 첫 선분은 차 헤딩(정면)에 접하는 원호 κ = 2 sinθ₁ / r₁,
@@ -220,6 +205,7 @@ class PathCost(nn.Module):
         k_rest = 2.0 * cross / (seg_len[..., :-1] * seg_len[..., 1:] * (a + b).norm(dim=-1).clamp_min(1e-6))
         kappa = torch.cat([k_first, k_rest], dim=-1).abs()                    # (B, K, n)
         if self.kappa_mode == "robust":
+            # 현재 차에서 목표점까지의 곡률
             arc = 2.0 * torch.sin(theta).abs() / self.radii                        # 헤딩 접선 원호로 각 링 점까지
             # 안쪽 링(r < kappa_min_r)은 자신이 놓인 원호 = 첫 바깥 링까지의 원호 곡률을 같이 씀
             # (짧은 간격 노이즈 없이, PP가 명령하는 가까운 링 속도에도 횡가속 제약이 걸리게)
@@ -231,7 +217,10 @@ class PathCost(nn.Module):
             kappa = torch.maximum(arc, F.pad(k_seg, (1, 0)))
         pw = self.dyn_power
         out["curvature"] = F.relu(kappa - self.kappa_max).pow(pw).sum(-1)
-        out["lat_accel"] = F.relu(v ** 2 * kappa - self.a_lat_max).pow(pw).sum(-1)
+        lat = F.relu(v ** 2 * kappa - self.a_lat_max).pow(pw)                # (B, K, n)
+        if self.lat_accel_gamma != 1.0:
+            lat = lat * self.lat_accel_gamma ** torch.arange(n, device=lat.device, dtype=lat.dtype)
+        out["lat_accel"] = lat.sum(-1)
 
         # 링 사이 가감속: a = (v_i² − v_{i-1}²) / (2·거리), 첫 구간은 현재 속도 v0에서 출발
         v_prev = torch.cat([ctx["v0"][:, None, None].expand(B, K, 1), v[..., :-1]], dim=-1)
@@ -262,8 +251,6 @@ class PathCost(nn.Module):
         f = self.feature_values(samples, ctx)
         phi = torch.stack([f[name] for name in self.features], dim=-1) / self.scales   # (B, K, F)
         cost = (phi * self.weights()).sum(-1)
-        if self.obs_speed_w > 0:
-            cost = cost + self.obs_speed_w * f["obstacle_speed"] / 0.01
         if self.bubble_radius > 0:
             pen = f["bubble"]
             cost = cost + torch.where(pen > 0, self.block_cost * (1.0 + pen / 0.01), torch.zeros_like(pen))
@@ -276,10 +263,15 @@ def sample_noise(shape, generator=None, kind: str = "iid", device=None, dtype=No
     iid:    링마다 독립 → 가까운 링도 크게 흔들려 지그재그 샘플이 많음
     smooth: 링 방향 누적합(random walk)을 √n으로 나눔 → i번째 링 표준편차 √((i+1)/n),
             가까운 링은 조금·먼 링은 크게 흔들리는 매끄러운 섭동 (마지막 링 표준편차 1)
+    smooth_vshift: θ 는 smooth 그대로, 속도 v 만 (샘플마다 전 링 공통 이동 + smooth)/√2 ·√2 꼴
+            v_i 표준편차 √(0.5 + 0.5·(i+1)/n) → 링1 ≈ 0.74 (smooth 는 0.32): PP 가 명령하는 가까운 링 속도도 탐색
     """
     z = torch.randn(shape, generator=generator, device=device, dtype=dtype)
-    if kind == "smooth":
+    if kind in ("smooth", "smooth_vshift"):
         z = z.cumsum(dim=-2) / shape[-2] ** 0.5
+    if kind == "smooth_vshift":
+        shift = torch.randn((*shape[:-2], 1), generator=generator, device=device, dtype=dtype)   # (B, K, 1)
+        z = torch.stack([z[..., 0], (shift + z[..., 1]) * 0.5 ** 0.5], dim=-1)
     return z
 
 

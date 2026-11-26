@@ -10,7 +10,6 @@ planner:
   k_raceline: 16
   rl_spacing: 0.5    # 레이스라인 점: 라이다 투영점 -0.5 m 부터 0.5 m 간격
   rl_start: -0.5
-  max_obstacle_points: 192
   theta_max: 1.5708
   v_max: 10.0
   K_eval: 256
@@ -26,7 +25,6 @@ cost:                # PathCost (mppi_sampling.py): 주행 중 샘플 채점 = �
     raceline_lat: 1.0
     raceline_speed: 1.0
     collision: 1.0   # 소프트: 라이다 점에서 collision_margin 안이면 (margin − 거리)². 틈이 넓으면 넓게 피하게
-    obstacle_lat: 0.2
     curvature: 5.0
     lat_accel: 1.0
     long_accel: 1.0

@@ -10,6 +10,8 @@ planner + PP로 Gym을 몰아 실제로 마주친 상태로 일부 교체 (상�
 평가: eval_every마다 Gym에서 planner + PP로 랩 주행 (evaluate.py).
 
     python3 train.py --config configs/base.yaml [configs/overlay.yaml ...] --run p01 [--set key=value ...]
+
+여러 맵: 설정의 maps 목록 (기본 [hyhall12]). 맵마다 풀을 만들어 이어 붙이고, 풀 갱신·평가도 맵마다 한다.
 """
 
 from __future__ import annotations
@@ -31,6 +33,8 @@ from environment import PlannerEnv, World, cost_ctx, model_inputs, stack_obs
 from evaluate import Planner, collect, evaluate, summary_line
 from model import PolarPathPolicy
 from mppi_sampling import FEATURES, PathCost, sample_and_average, sample_noise
+from cpp_pure_pursuit import CppPPParams, CppPurePursuit
+from gap_select import GapSelector, batch_group_targets
 from pure_pursuit import PPParams, PurePursuit
 
 from step_mppi.track.obstacles import boxes_to_tensor, min_clearance_to_boxes  # noqa: E402
@@ -63,10 +67,25 @@ def ring_radii(pc: dict) -> torch.Tensor:
     return pc["r0"] * pc["ratio"] ** torch.arange(pc["n_rings"], dtype=torch.float32)
 
 
-def build(cfg: dict):
+def cfg_maps(cfg: dict) -> list[str]:
+    return list(cfg.get("maps") or ["hyhall12"])
+
+
+def make_world(cfg: dict, map_name: str) -> World:
     pc = cfg["planner"]
-    world = World(k_raceline=pc["k_raceline"], rl_spacing=pc["rl_spacing"], rl_start=pc["rl_start"],
-                  max_obstacle_points=pc.get("max_obstacle_points", 64))
+    return World(k_raceline=pc["k_raceline"], rl_spacing=pc["rl_spacing"], rl_start=pc["rl_start"], map_name=map_name)
+
+
+# 제거됨: 맵 거리장으로 검출한 장애물 점을 쓰던 비용 항목/설정. 예전 run 설정·체크포인트를 읽을 때 무시한다.
+REMOVED_COST_PARAMS = ("obstacle_speed_weight", "obstacle_speed_margin", "obstacle_speed_per_v", "obstacle_depth",
+                       "obs_lat_width", "obs_lat_window")
+OLD_FEATURES = ("raceline_lat", "raceline_speed", "collision", "obstacle_lat", "curvature", "lat_accel", "long_accel",
+                "smooth_theta", "smooth_v", "speed_reward")
+
+
+def build(cfg: dict, map_name: str | None = None):
+    pc = cfg["planner"]
+    world = make_world(cfg, map_name or cfg_maps(cfg)[0])
     radii = ring_radii(pc)
     model = PolarPathPolicy(n_rings=len(radii), k_raceline=pc["k_raceline"], theta_max=pc["theta_max"],
                             v_max=pc["v_max"])
@@ -76,29 +95,45 @@ def build(cfg: dict):
             model.log_std_head.weight.mul_(0.1)
             model.log_std_head.bias.view(-1, 2)[:] = torch.tensor(pc["init_log_std"], dtype=torch.float32)
     cc = cfg["cost"]
-    cost = PathCost(radii, world.beam_angles, features=cc.get("features") or FEATURES, scales=cc.get("scales"),
-                    weights=cc.get("weights"), **cc.get("params", {}))
+    params = {k: v for k, v in cc.get("params", {}).items() if k not in REMOVED_COST_PARAMS}
+    features = [f for f in (cc.get("features") or FEATURES) if f != "obstacle_lat"]
+    cost = PathCost(radii, world.beam_angles, features=features, scales=cc.get("scales"),
+                    weights=cc.get("weights"), **params)
     lam = cc.get("lam", cfg.get("train", {}).get("lam_init", 1.0))
     log_lam = torch.tensor(math.log(lam))
-    pp = PurePursuit(PPParams(**cfg["pp"]))
+    pp = make_pp(cfg, world)
     return world, model, cost, log_lam, pp
 
 
-def load_planner(run: Path, ckpt: str | None = None, pp_overrides=(), cost_overrides=None):
-    """runs/<run>의 설정 + 체크포인트 → (world, model, cost, log_lam, pp, ckpt_path). 예전(학습형 가중치) 체크포인트도 읽음."""
+def make_pp(cfg: dict, world: World):
+    """controller: "python" (pure_pursuit.py, 설정 pp) / "cpp_pp" (race_stack C++ PP 포팅판, 설정 cpp_pp)."""
+    if cfg.get("controller", "python") == "cpp_pp":
+        return CppPurePursuit(world.raceline, CppPPParams(lidar_offset=world.offset, **cfg.get("cpp_pp", {})))
+    return PurePursuit(PPParams(**cfg["pp"]))
+
+
+def load_planner(run: Path, ckpt: str | None = None, pp_overrides=(), cost_overrides=None, map_name=None,
+                 controller=None):
+    """runs/<run>의 설정 + 체크포인트 → (world, model, cost, log_lam, pp, ckpt_path). 예전(학습형 가중치) 체크포인트도 읽음.
+    map_name: 주행할 맵 (기본: 학습 설정의 첫 맵)."""
     cfg = load_cfg([run / "config.yaml"])
     for kv in pp_overrides:
         k, v = kv.split("=")
         cfg["pp"][k] = yaml.safe_load(v)
     if cost_overrides:
         cfg["cost"] = _merge(cfg["cost"], cost_overrides)
-    world, model, cost, log_lam, pp = build(cfg)
+    if controller:
+        cfg["controller"] = controller
+    world, model, cost, log_lam, pp = build(cfg, map_name)
     ck = run / (ckpt or json.load(open(run / "selected.json"))["ckpt"])
     sd = torch.load(ck, map_location="cpu")
     model.load_state_dict(sd["model"])
     cs = dict(sd["cost"])
     if "logits" in cs:                       # 예전 체크포인트: 학습된 softmax 가중치 → 고정 가중치로
         cs["w"] = torch.softmax(cs.pop("logits"), 0)
+    if cs["w"].numel() == len(OLD_FEATURES) and cost.w.numel() == len(OLD_FEATURES) - 1:
+        keep = [i for i, f in enumerate(OLD_FEATURES) if f != "obstacle_lat"]   # 제거된 obstacle_lat 항 빼기
+        cs["w"], cs["scales"] = cs["w"][keep], cs["scales"][keep]
     cost.load_state_dict(cs)
     log_lam = torch.as_tensor(sd["log_lam"]).detach().clone()
     model.eval()
@@ -192,31 +227,46 @@ def warm_start(model, pool, radii, tc, rng):
 def train(cfg: dict, run: Path):
     tc = cfg["train"]
     torch.manual_seed(cfg["seed"])
-    world, model, cost, log_lam, pp = build(cfg)
+    maps = cfg_maps(cfg)
+    world, model, cost, log_lam, pp = build(cfg, maps[0])
+    worlds = {maps[0]: world} | {m: make_world(cfg, m) for m in maps[1:]}
+    pps = {maps[0]: pp} | {m: make_pp(cfg, worlds[m]) for m in maps[1:]}   # C++ PP는 맵마다 레이스라인이 다름
     run.mkdir(parents=True, exist_ok=True)
     with open(run / "config.yaml", "w") as f:
         yaml.safe_dump(cfg, f, sort_keys=False)
 
-    pool_file = ROOT / "runs" / "_pools" / f"pool_{tc['pool_size']}_{tc['pool_key']}.pt"
-    if pool_file.exists():
-        pool = torch.load(pool_file)
-    else:
-        t0 = time.time()
-        pool = make_pool(world, tc["pool_size"], cfg["seed"] + 100, tc)
-        pool_file.parent.mkdir(parents=True, exist_ok=True)
-        tmp = Path(f"{pool_file}.{os.getpid()}.tmp")
-        torch.save(pool, tmp)
-        tmp.replace(pool_file)
-        print(f"pool {tc['pool_size']} made in {time.time() - t0:.0f}s", flush=True)
+    # 맵마다 pool_size개씩 만들어 이어 붙임. 맵별 구간(span)은 풀 갱신 때 같은 맵 상태끼리 바꾸는 데 씀
+    pools, spans = [], {}
+    for m, w in worlds.items():
+        tag = "" if m == "hyhall12" else f"_{m}"              # hyhall12는 예전 캐시 이름 그대로
+        pool_file = ROOT / "runs" / "_pools" / f"pool_{tc['pool_size']}_{tc['pool_key']}{tag}.pt"
+        if pool_file.exists():
+            # 예전 캐시에 남은 장애물 검출 점(obs, obs_mask)은 버림. 시작 상태 자체는 같음
+            p = {k: v for k, v in torch.load(pool_file).items() if k not in ("obs", "obs_mask")}
+        else:
+            t0 = time.time()
+            p = make_pool(w, tc["pool_size"], cfg["seed"] + 100, tc)
+            pool_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp = Path(f"{pool_file}.{os.getpid()}.tmp")
+            torch.save(p, tmp)
+            tmp.replace(pool_file)
+            print(f"pool {m} {tc['pool_size']} made in {time.time() - t0:.0f}s", flush=True)
+        n0 = sum(x["v0"].shape[0] for x in pools)
+        spans[m] = (n0, n0 + p["v0"].shape[0])
+        pools.append(p)
+    pool = {k: torch.cat([p[k] for p in pools]) for k in pools[0]}
     N = pool["v0"].shape[0]
 
     opt = torch.optim.Adam(model.parameters(), lr=tc["lr_policy"])
     sched = torch.optim.lr_scheduler.LambdaLR(
         opt, lambda i: 0.5 * (1 + math.cos(math.pi * min(i / tc["iterations"], 1.0))) * 0.95 + 0.05)
-    gen = torch.Generator().manual_seed(cfg["seed"])
     rng = np.random.default_rng(cfg["seed"])
     if tc.get("warm_iters"):
         warm_start(model, pool, cost.radii, tc, rng)
+    # 계산 장치: 정책·cost(교사 MPPI)는 dev, 풀·관측 정규화·그룹 분류·Gym 주행은 CPU
+    dev = torch.device(cfg.get("device", "cpu"))
+    model.to(dev)
+    cost.to(dev)
 
     # EMA: 최근 가중치의 지수 이동평균. 체크포인트·평가·풀 갱신은 EMA 쪽을 쓴다 (체크포인트 간 편차 완화)
     ema_decay = tc.get("ema_decay") or 0.0
@@ -225,10 +275,15 @@ def train(cfg: dict, run: Path):
     var_min = None if sigma_min is None else torch.tensor(sigma_min, dtype=torch.float32) ** 2
     if not tc.get("sigma_min_in_train", True):
         var_min = None                                   # 하한은 주행(MPPI 탐색)에만, 학습은 정책 σ 그대로
-    var_explore = torch.tensor(tc.get("explore_sigma", [0.25, 0.5]), dtype=torch.float32) ** 2   # 증류 탐색 σ
+    var_explore = (torch.tensor(tc.get("explore_sigma", [0.25, 0.5]), dtype=torch.float32) ** 2).to(dev)   # 증류 탐색 σ
     noise = cfg["planner"].get("noise", "iid")
+    # 주행용 MPPI (풀 갱신·평가): planner.gap = {hold_bonus, jump} 이면 그룹 선택 (gap_select.py)
+    gc = cfg["planner"].get("gap")
+    selector = GapSelector(cost.radii, world.beam_angles, gc.get("jump", 0.3), gc.get("hold_bonus", 20.0)) if gc else None
     planner = Planner(ema_model, cost, log_lam, cfg["planner"]["K_eval"], seed=cfg["seed"], sigma_min=sigma_min,
-                      noise=noise)
+                      noise=noise, selector=selector, device=str(dev))
+    gen = torch.Generator(device=dev).manual_seed(cfg["seed"])
+    norm = torch.tensor([0.1, 1.0], device=dev)                          # θ 0.1 rad ~ v 1 m/s
     log = open(run / "train_log.jsonl", "a")
     evals = []
     t_start = time.time()
@@ -236,28 +291,34 @@ def train(cfg: dict, run: Path):
         model.train()
         idx = torch.from_numpy(rng.choice(N, tc["batch_size"], replace=False))
         b = {k: v[idx] for k, v in pool.items()}
-        mean, var = model(*model_inputs(model, b))
+        scan_in, x_in = model_inputs(model, b)
+        mean, var = model(scan_in.to(dev), x_in.to(dev))
+        ctx = {k: v.to(dev) for k, v in cost_ctx(b).items()}
         if tc.get("loss", "expected") == "distill":
             # MPPI 증류: 현재 평균 주변을 넓은 σ로 샘플링 → 경로 cost로 softmax 가중평균 (= 주행 때 MPPI 결과)
             # → 정책 평균/분산이 그 가중평균/가중분산을 따라가도록 회귀. 샘플링이 국소 최소점을 넘게 해 준다.
             with torch.no_grad():
-                ctx = cost_ctx(b)
-                eps = sample_noise((mean.shape[0], tc["K_train"], *mean.shape[1:]), gen, noise)
+                eps = sample_noise((mean.shape[0], tc["K_train"], *mean.shape[1:]), gen, noise, device=dev)
                 eps[:, 0] = 0.0                                          # 현재 평균도 후보에 포함
                 s = mean.detach().unsqueeze(1) + var_explore.sqrt() * eps
                 costs = cost(s, ctx)
                 w = torch.softmax(-costs / tc["distill_lam"], dim=1)
-                tgt = (w[..., None, None] * s).sum(1)
-                tgt_var = (w[..., None, None] * (s - tgt.unsqueeze(1)) ** 2).sum(1).clamp_min(1e-4)
-            J = cost(mean.unsqueeze(1), cost_ctx(b)).mean()              # 평균 경로 cost (로그용)
-            norm = torch.tensor([0.1, 1.0])                              # θ 0.1 rad ~ v 1 m/s
+                if tc.get("teacher_gap"):
+                    # 교사도 그룹 선택: 장애물 좌/우 그룹별 가중평균 → 재평가 최저 그룹을 정답으로 (좌우 섞인 정답 방지)
+                    tgt, tgt_var = batch_group_targets(s, costs, ctx, cost, tc["distill_lam"], cost.radii,
+                                                       world.beam_angles)
+                    tgt_var = tgt_var.clamp_min(1e-4)
+                else:
+                    tgt = (w[..., None, None] * s).sum(1)
+                    tgt_var = (w[..., None, None] * (s - tgt.unsqueeze(1)) ** 2).sum(1).clamp_min(1e-4)
+            J = cost(mean.unsqueeze(1), ctx).mean()                      # 평균 경로 cost (로그용)
             loss = (((mean - tgt) / norm) ** 2).sum((-1, -2)).mean() \
                 + tc["distill_var_coef"] * ((var.log() - tgt_var.log()) ** 2).mean()
             ent = 0.5 * var.log().sum((-1, -2)).mean()
         else:
             if var_min is not None:
                 var = torch.maximum(var, var_min)            # 샘플링 σ 하한: E[cost]가 σ를 0으로 줄이는 것 방지
-            _, _, costs, w = sample_and_average(mean, var, tc["K_train"], cost_ctx(b), cost, log_lam.exp(),
+            _, _, costs, w = sample_and_average(mean, var, tc["K_train"], ctx, cost, log_lam.exp(),
                                                 generator=gen, noise=noise)
             J = costs.mean()                                 # E[cost]: 샘플 K개 × 배치 평균
             ent = 0.5 * var.log().sum((-1, -2)).mean()
@@ -274,8 +335,8 @@ def train(cfg: dict, run: Path):
 
         if it % tc["log_every"] == 0:
             with torch.no_grad():
-                f = cost.feature_values(mean[:, None], cost_ctx(b))       # 평균 경로의 항목별 값
-                blocked = float((cost.feature_values(mean[:, None], cost_ctx(b))["bubble"] > 0).float().mean())
+                f = cost.feature_values(mean[:, None], ctx)               # 평균 경로의 항목별 값
+                blocked = float((f["bubble"] > 0).float().mean())
             row = {"it": it, "J": round(float(J.detach()), 4), "ent": round(float(ent.detach()), 3), "gn": round(float(gn), 3),
                    "ess": round(float(1.0 / (w ** 2).sum(-1).mean()), 1), "blocked": round(blocked, 3),  # 평균 경로가 버블을 침범한 상태 비율
                    "mean_path": {k: round(float(v.mean()), 4) for k, v in f.items()},
@@ -288,22 +349,30 @@ def train(cfg: dict, run: Path):
 
         if tc["refresh_every"] and it % tc["refresh_every"] == 0 and it < tc["iterations"]:
             ema_model.eval()
-            nr = int(tc["refresh_fraction"] * N)
-            rows, boxes = collect(world, planner, pp, nr, seed=cfg["seed"] * 1000 + it, stride=tc["refresh_stride"])
-            new = rows_to_pool(rows, boxes)
-            ridx = torch.from_numpy(rng.choice(N, nr, replace=False))
-            for k in pool:
-                pool[k][ridx] = new[k].to(pool[k].dtype)
+            for m, w in worlds.items():
+                a0, a1 = spans[m]
+                nr = int(tc["refresh_fraction"] * (a1 - a0))
+                rows, boxes = collect(w, planner, pps[m], nr, seed=cfg["seed"] * 1000 + it, stride=tc["refresh_stride"])
+                new = rows_to_pool(rows, boxes)
+                ridx = torch.from_numpy(a0 + rng.choice(a1 - a0, nr, replace=False))
+                for k in pool:
+                    pool[k][ridx] = new[k].to(pool[k].dtype)
 
         if it % tc["eval_every"] == 0 or it == tc["iterations"]:
             ck = run / f"ckpt_{it:06d}.pt"
             torch.save({"model": ema_model.state_dict(), "cost": cost.state_dict(), "log_lam": log_lam,
                         "raw": {"model": model.state_dict()}, "it": it}, ck)
             ema_model.eval()
-            res = [evaluate(world, planner, pp, s, tc["eval_laps"]) for s in tc["eval_seeds"]]
-            for r in res:
-                r.pop("traj")
+            res, per_map = [], {}
+            for m, w in worlds.items():
+                rm = [evaluate(w, planner, pps[m], s, tc["eval_laps"]) for s in tc["eval_seeds"]]
+                for r in rm:
+                    r.pop("traj")
+                per_map[m] = summary_line(rm)
+                res += rm
             line = summary_line(res) | {"it": it, "ckpt": ck.name}
+            if len(worlds) > 1:
+                line["maps"] = per_map
             evals.append(line)
             print("EVAL", json.dumps(line), flush=True)
             with open(run / "evals.jsonl", "a") as f:
@@ -322,6 +391,7 @@ def main():
     ap.add_argument("--config", nargs="+", default=["configs/base.yaml"])
     ap.add_argument("--run", required=True)
     ap.add_argument("--threads", type=int, default=4)
+    ap.add_argument("--device", default=None, help="정책·교사 MPPI 계산 장치 (cuda: venvs/torch_gpu/gpy 로 실행)")
     ap.add_argument("--set", nargs="*", default=[], help="dot.key=value 덮어쓰기")
     a = ap.parse_args()
     torch.set_num_threads(a.threads)
@@ -333,6 +403,8 @@ def main():
         for h in head:
             d = d.setdefault(h, {})
         d[last] = yaml.safe_load(v)
+    if a.device:
+        cfg["device"] = a.device
     train(cfg, ROOT / "runs" / a.run)
 
 
