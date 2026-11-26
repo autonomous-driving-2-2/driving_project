@@ -12,12 +12,15 @@ from __future__ import annotations
 import argparse
 import json
 import time
+
+import yaml
 from pathlib import Path
 
 import numpy as np
 import torch
 
 from environment import PlannerEnv, World, cost_ctx, model_inputs, stack_obs
+from gap_select import GapSelector
 from mppi_sampling import polar_to_xy, sample_and_average
 from pure_pursuit import PurePursuit
 
@@ -39,33 +42,54 @@ class Planner:
     """관측 하나 → 평균 경로 (θ, v). 학습된 모델·cost·λ를 묶음."""
 
     def __init__(self, model, cost, log_lam, K: int, seed: int = 0, mode: str = "mppi", sigma_min=None,
-                 noise: str = "iid"):
+                 noise: str = "iid", selector=None, device: str = "cpu"):
         self.model, self.cost, self.log_lam, self.K, self.noise = model, cost, log_lam, K, noise
+        self.device = torch.device(device)   # model/cost 계산 장치 (관측 정규화·그룹 분류는 CPU)
+        if self.device.type != "cpu":
+            self.model, self.cost = model.to(self.device), cost.to(self.device)
+        self.selector = selector   # gap_select.GapSelector: 그룹별 가중평균 후 가장 좋은 그룹 (None = 전체 가중평균)
         self.var_min = None if sigma_min is None else torch.tensor(sigma_min, dtype=torch.float32) ** 2
         self.mode = mode           # "mppi": K개 가중평균, "mean": 정책 평균만
-        self.gen = torch.Generator().manual_seed(seed)
+        self.gen = torch.Generator(device=self.device).manual_seed(seed)   # GPU면 GPU 난수 (CPU와 난수열은 다름)
         self.last = None
 
     @torch.no_grad()
     def plan(self, obs: dict):
         b = stack_obs([obs])
-        mean, var = self.model(*model_inputs(self.model, b))
+        dev = self.device
+        scan_in, x_in = model_inputs(self.model, b)
+        mean, var = self.model(scan_in.to(dev), x_in.to(dev))
         if self.var_min is not None:
-            var = torch.maximum(var, self.var_min)      # 샘플링 σ 하한 (MPPI 탐색 폭 유지)
+            var = torch.maximum(var, self.var_min.to(dev))      # 샘플링 σ 하한 (MPPI 탐색 폭 유지)
         if self.mode == "mean":
             path, samples, w = mean, None, None
         else:
-            path, samples, _, w = sample_and_average(mean, var, self.K, cost_ctx(b), self.cost,
-                                                     self.log_lam.exp(), generator=self.gen, noise=self.noise)
-        self.last = {"mean": mean[0], "samples": None if samples is None else samples[0],
-                     "weights": None if w is None else w[0]}
+            ctx = {k: v.to(dev) for k, v in cost_ctx(b).items()}
+            path, samples, costs, w = sample_and_average(mean, var, self.K, ctx, self.cost,
+                                                         self.log_lam.exp(), generator=self.gen, noise=self.noise)
+            if self.selector is not None:
+                path = self.selector(samples, costs, ctx, self.cost, float(self.log_lam.exp()))
+        self.last = {"mean": mean[0].cpu(), "samples": None if samples is None else samples[0].cpu(),
+                     "weights": None if w is None else w[0].cpu()}
+        path = path.cpu()
         th, v = path[0, :, 0], path[0, :, 1]
-        return polar_to_xy(th, self.cost.radii).numpy(), v.numpy()
+        return polar_to_xy(th, self.cost.radii.cpu()).numpy(), v.numpy()
+
+
+def _reset_pp(pp, planner=None) -> None:
+    """차를 순간이동시킨 뒤 PP 내부 상태(직전 조향, 가속도 기록, 웨이포인트)와 그룹 선택 기억 초기화."""
+    if hasattr(pp, "reset"):
+        pp.reset()
+    if planner is not None and getattr(planner, "selector", None) is not None:
+        planner.selector.reset()
 
 
 def act(planner: Planner, pp: PurePursuit, obs: dict):
     xy, v = planner.plan(obs)
-    steer, speed, info = pp(xy, v, float(obs["v0"]))
+    if getattr(pp, "needs_obs", False):          # C++ PP 포팅판: 자세·가속도·레이스라인 횡오차가 필요
+        steer, speed, info = pp(xy, v, obs)
+    else:
+        steer, speed, info = pp(xy, v, float(obs["v0"]))
     info["path_xy"], info["path_v"] = xy, v
     return steer, speed, info
 
@@ -81,6 +105,7 @@ def evaluate(world: World, planner: Planner, pp: PurePursuit, seed: int, laps: i
     layout = sampler.sample()
     env.set_obstacles(layout.boxes)
     env.reset(pose)
+    _reset_pp(pp, planner)
 
     records, latencies, lap_events, traj = [], [], [], []
     lap_t, progress, slow_t, t = 0.0, 0.0, 0.0, 0.0
@@ -115,6 +140,7 @@ def evaluate(world: World, planner: Planner, pp: PurePursuit, seed: int, laps: i
                  (int(rl.nearest_index(torch.tensor(x[:2], dtype=torch.float32))) + int(ahead / rl.ds)) % rl.n)
             old_s = s_now
             env.reset((float(rl.x[j]), float(rl.y[j]), float(rl.psi[j])))
+            _reset_pp(pp, planner)
             prev_s = float(rl.s[j])
             progress += (prev_s - old_s + rl.length / 2) % rl.length - rl.length / 2
             slow_t = 0.0
@@ -152,6 +178,7 @@ def collect(world: World, planner: Planner, pp: PurePursuit, n: int, seed: int, 
         env.set_obstacles(layout.boxes)
         i = int(rng.integers(rl.n))
         env.reset((float(rl.x[i]), float(rl.y[i]), float(rl.psi[i])), v=float(rng.uniform(*speed_range)))
+        _reset_pp(pp, planner)
         return layout
 
     layout, t = start(), 0
@@ -196,20 +223,51 @@ def main():
     ap.add_argument("--obstacles", type=int, default=9, help="랩마다 놓을 장애물 수 (0 = 장애물 없음)")
     ap.add_argument("--sigma-min", type=float, nargs=2, default=None, help="샘플링 σ 하한 덮어쓰기 (θ, v)")
     ap.add_argument("--lam", type=float, default=None, help="MPPI 온도 λ 덮어쓰기")
+    ap.add_argument("--map", default=None, help="주행할 맵 (기본: 학습 설정의 첫 맵)")
+    ap.add_argument("--gap", action="store_true", help="그룹 선택 MPPI (gap_select.py): 장애물 좌/우 그룹별 평균 후 최선")
+    ap.add_argument("--hold-bonus", type=float, default=1.0, help="직전 선택 그룹 cost 가산점")
+    ap.add_argument("--gap-jump", type=float, default=0.3, help="덩어리 경계: 이웃 빔 거리 차 [m]")
+    ap.add_argument("--controller", default=None, choices=["python", "cpp_pp"], help="PP 종류 (기본: 학습 설정)")
+    ap.add_argument("--cpp", nargs="*", default=[], help="C++ PP 포팅판 파라미터 덮어쓰기 key=value (CppPPParams)")
+    ap.add_argument("--cost-w", nargs="*", default=[], help="PathCost 가중치 덮어쓰기 name=value (기존 항만)")
+    ap.add_argument("--cost-p", nargs="*", default=[], help="PathCost 파라미터(속성) 덮어쓰기 name=value (기존 값만)")
+    ap.add_argument("--device", default="cpu", help="model/cost 계산 장치 (cuda = GPU, GPU용 torch 필요: venvs/torch_gpu/gpy)")
+    ap.add_argument("--K", type=int, default=None, help="MPPI 샘플 수 덮어쓰기")
     a = ap.parse_args()
     torch.set_num_threads(a.threads)
-    world, model, cost, log_lam, pp, ck, cfg = load_planner(Path(a.run), a.ckpt, a.pp)
+    world, model, cost, log_lam, pp, ck, cfg = load_planner(Path(a.run), a.ckpt, a.pp, map_name=a.map,
+                                                            controller=a.controller)
+    if a.cpp:
+        from train import make_pp
+        cfg["cpp_pp"] = dict(cfg.get("cpp_pp", {})) | {k: yaml.safe_load(v) for k, v in (kv.split("=") for kv in a.cpp)}
+        pp = make_pp(cfg, world)
+    for kv in a.cost_w:
+        k, v = kv.split("=")
+        cost.w[cost.features.index(k)] = float(v)
+    for kv in a.cost_p:
+        k, v = kv.split("=")
+        assert hasattr(cost, k), f"PathCost에 {k} 없음"
+        setattr(cost, k, yaml.safe_load(v))
     if a.lam is not None:
         log_lam = torch.tensor(float(np.log(a.lam)))
     sigma_min = a.sigma_min if a.sigma_min is not None else cfg["planner"].get("sigma_min")
-    planner = Planner(model, cost, log_lam, cfg["planner"]["K_eval"], mode=a.mode, sigma_min=sigma_min,
-                      noise=cfg["planner"].get("noise", "iid"))
+    planner = Planner(model, cost, log_lam, a.K or cfg["planner"]["K_eval"], mode=a.mode, sigma_min=sigma_min,
+                      noise=cfg["planner"].get("noise", "iid"),
+                      selector=GapSelector(cost.radii, world.beam_angles, a.gap_jump, a.hold_bonus) if a.gap else None,
+                      device=a.device)
     results = []
     for s in a.seeds:
         r = evaluate(world, planner, pp, s, a.laps, count=a.obstacles, verbose=True)
-        r.pop("traj")
+        tr = np.asarray(r.pop("traj"))
+        r["steer_jitter"] = float(np.abs(np.diff(tr[:, 4])).mean())     # 스텝당 |Δ조향| 평균 [rad]
         results.append(r)
-    line = summary_line(results) | {"ckpt": ck.name, "pp": cfg["pp"], "mode": a.mode, "sigma_min": sigma_min,
+    sel = planner.selector
+    extra = {"steer_jitter": round(float(np.mean([r["steer_jitter"] for r in results])), 4)}
+    if sel is not None:
+        extra |= {"group_switch": sel.n_switch, "multi_frames": sel.n_multi,
+                  "switch_rate": round(sel.n_switch / max(sel.n_multi, 1), 4)}
+    line = summary_line(results) | extra | {"cpp": cfg.get("cpp_pp", {}), "cost_w": a.cost_w, "cost_p": a.cost_p, "K": planner.K, "map": world.map_name, "ckpt": ck.name, "controller": cfg.get("controller", "python"), "pp": cfg["pp"], "mode": a.mode, "sigma_min": sigma_min,
+            "gap": a.gap, "hold_bonus": a.hold_bonus if a.gap else None,
                                     "lam": float(log_lam.exp())}
     print(json.dumps(line))
     if a.out:

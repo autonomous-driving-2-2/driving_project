@@ -1,0 +1,31 @@
+# 빠른 주행 설정 (base.yaml p32 p41 p44 p58 위에 겹쳐 씀). 학습 + 주행 공통.
+#   python3 train.py --config configs/base.yaml configs/p32.yaml configs/p41.yaml configs/p44.yaml configs/p58.yaml configs/fast.yaml --run <name>
+# ROS(cpp_pp_B run.sh)에서는 PP 값을 아래 cpp_pp 와 같게: m_l1:=0.40 max_lat_acc:=16, K:=128, lam:=2.0
+controller: cpp_pp            # 학습 rollout·평가도 C++ PP 포팅판으로
+cpp_pp:
+  m_l1: 0.40
+  max_lat_acc: 16.0           # 곡률 미리보기 허용 횡가속도
+maps: [hyhall12, berlin]
+cost:
+  lam: 2.0
+  weights:
+    collision: 5.0
+    smooth_theta: 10.0        # 경로 매끄러움 (가까운 링 직진 후 늦게 꺾는 모양 억제)
+  params:
+    a_lat_max: 14.0
+    bubble_radius: 0.3
+    collision_margin: 0.6
+    collision_v_ref: 10.0     # 속도 곱 collision: 장애물 근처에서만 감속 유도
+    collision_a: 1.0
+planner:
+  K_eval: 128                 # 주행 샘플 = 교사 K_train 의 절반
+  noise: smooth_vshift        # θ 는 smooth, 속도는 공통 이동 성분을 더해 가까운 링 속도도 탐색
+  sigma_min: [0.12, 0.5]      # 주행 샘플링 σ 하한 (θ, v): θ 노이즈가 크면 바깥 링에 가짜 곡률
+  gap: {hold_bonus: 20.0, jump: 0.3}
+train:
+  K_train: 256
+  teacher_gap: true           # 교사 MPPI 도 그룹 선택으로 목표 경로를 만듦
+  explore_sigma: [0.2, 0.7]
+  iterations: 9000
+  init: {speed_max: 11.0}
+  pool_key: v3s11             # 초기 속도 범위가 바뀌어 상태 풀을 새로 만듦

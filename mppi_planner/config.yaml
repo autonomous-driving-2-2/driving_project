@@ -9,7 +9,6 @@ planner:
   k_raceline: 16
   rl_spacing: 0.5
   rl_start: -0.5
-  max_obstacle_points: 192
   theta_max: 1.5708
   v_max: 10.0
   K_eval: 256
@@ -25,7 +24,6 @@ cost:
     raceline_lat: 1.0
     raceline_speed: 1.0
     collision: 1.0
-    obstacle_lat: 0.2
     curvature: 5.0
     lat_accel: 1.0
     long_accel: 1.0
@@ -40,15 +38,12 @@ cost:
     accel_dist: radial
     kappa_max: 1.16
     a_lat_max: 10.0
-    obstacle_depth: 0.3
     a_max: 1000.0
     kappa_mode: robust
     kappa_min_r: 0.8
     kappa_min_seg: 0.25
     raceline_lat_ramp: 0.0
     near_arc_weight: 10.0
-    obstacle_speed_weight: 3.0
-    obstacle_speed_per_v: 0.1
 pp:
   q_l1: 0.14
   m_l1: 0.4
@@ -73,5 +68,5 @@ sim:
     max_range: 30.0
 track:
   race_stack: /home/misys/forza_ws/race_stack
-  map_name: hyhall12
+  map_name: berlin
   raceline_key: global_traj_wpnts_iqp

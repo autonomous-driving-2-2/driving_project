@@ -30,32 +30,36 @@ from step_mppi.track.track import Raceline, to_vehicle_frame  # noqa: E402
 # 모델 입력 x 정규화 스케일 (값 / scale)
 NORM = {"vel": 10.0, "acc": 10.0, "cmd_speed": 10.0, "cmd_steer": 0.4189, "rl_xy": 5.0, "rl_v": 10.0}
 
-OBS_KEYS = ("scan", "vel", "acc", "hist", "rl", "obs", "obs_mask", "v0", "laser_pose", "state")
+OBS_KEYS = ("scan", "vel", "acc", "hist", "rl", "v0", "laser_pose", "state")
 
 
-def load_sim_cfg():
-    """Gym 물리/맵/센서 설정 (step_mppi와 동일한 값)."""
-    return load_config(STEP_MPPI_ROOT / "configs/default.yaml", STEP_MPPI_ROOT / "configs/provisional_test.yaml")
+def load_sim_cfg(map_name: str = "hyhall12"):
+    """Gym 물리/맵/센서 설정 (step_mppi와 동일한 값). map_name: race_stack/stack_master/maps 안의 맵 폴더.
+    <map>_orig.yaml이 있으면 시뮬레이터처럼 그걸 쓰고, 없으면 <map>.yaml."""
+    cfg = load_config(STEP_MPPI_ROOT / "configs/default.yaml", STEP_MPPI_ROOT / "configs/provisional_test.yaml")
+    if map_name != cfg.paths.map_name:
+        map_dir = Path(cfg.paths.race_stack) / "stack_master" / "maps" / map_name
+        cfg.paths.map_dir, cfg.paths.map_name = str(map_dir), map_name
+        cfg.paths.sim_map_variant = "_orig" if (map_dir / f"{map_name}_orig.yaml").exists() else ""
+    return cfg
 
 
 class World:
     """맵·레이스라인·라이다 처리처럼 에피소드와 무관한 공용 객체."""
 
     def __init__(self, k_raceline: int = 16, rl_spacing: float = 0.5, rl_start: float = -0.5,
-                 max_obstacle_points: int = 64, detect_threshold: float = 0.12, hist_len: int = 3):
-        self.sim_cfg = cfg = load_sim_cfg()
+                 hist_len: int = 3, map_name: str = "hyhall12"):
+        self.map_name = map_name
+        self.sim_cfg = cfg = load_sim_cfg(map_name)
         self.raceline = Raceline(cfg.paths.waypoints_path, cfg.paths.raceline_key)
         self.lidar = LidarProcessor(cfg)                       # 전방 720빔 → 90빔 min-pool
-        self.map = MapGeometry(cfg)
+        self.map = MapGeometry(cfg)                            # 벽 거리장: 학습 시작 상태 고를 때만 씀 (주행 중 관측엔 안 씀)
         self.beam_angles = self.lidar.bin_angles.astype(np.float32)   # 90빔 각도 (라이다 기준)
         self.max_range = float(self.lidar.max_range)
         self.offset = float(cfg.sim.lidar_offset)
         self.dt = float(cfg.sim.control_dt)
         self.k, self.rl_spacing, self.rl_start = k_raceline, rl_spacing, rl_start
-        self.max_pts, self.detect_threshold = max_obstacle_points, detect_threshold
         self.hist_len = hist_len
-        n_raw, fov = int(cfg.sim.num_beams), float(cfg.sim.fov)
-        self.fwd_angles = np.linspace(-fov / 2, fov / 2, n_raw)[self.lidar.first:self.lidar.last]
 
     def layout_sampler(self, seed: int, count: int = 9) -> LayoutSampler:
         c = self.sim_cfg
@@ -73,7 +77,6 @@ class World:
         acc       (2,)     차 기준 가속도 ax, ay
         hist      (H, 2)   최근 명령 (속도, 조향), 오래된 것부터
         rl        (k, 3)   라이다 기준 레이스라인 (x, y, v)
-        obs, obs_mask      라이다 기준 장애물 점 (M, 2) / 유효 표시 (M,)
         v0                 현재 속도
         laser_pose (3,)    월드 기준 라이다 위치와 헤딩 (학습 objective용, 모델 입력 아님)
         state (7,)         시뮬레이터 상태 [x, y, δ, v, yaw, yaw_rate, β] (폐루프 학습 시작점, 모델 입력 아님)
@@ -90,29 +93,9 @@ class World:
         q = rl.interpolate(s0 + self.rl_start + self.rl_spacing * torch.arange(self.k, dtype=torch.float32))
         ex, ey = to_vehicle_frame(q["x"], q["y"], lpt[0], lpt[1], lpt[2])
         rl_ego = torch.stack([ex, ey, q["v"]], -1).numpy()
-
-        obs, mask = self.detect_obstacles(scan_raw, lp)
         return {"scan": scan.astype(np.float32), "vel": vel, "acc": acc.astype(np.float32),
-                "hist": hist.astype(np.float32), "rl": rl_ego.astype(np.float32), "obs": obs, "obs_mask": mask,
+                "hist": hist.astype(np.float32), "rl": rl_ego.astype(np.float32),
                 "v0": np.float32(v), "laser_pose": lp, "state": np.asarray(state, dtype=np.float32)}
-
-    def detect_obstacles(self, scan_raw: np.ndarray, lp: np.ndarray):
-        """맵 벽에서 threshold 이상 떨어진 라이다 점 = 장애물 점 (라이다 기준 좌표, 최대 M개)."""
-        r = np.nan_to_num(np.asarray(scan_raw, dtype=np.float64)[self.lidar.first:self.lidar.last],
-                          nan=self.max_range, posinf=self.max_range, neginf=0.0)
-        px, py = r * np.cos(self.fwd_angles), r * np.sin(self.fwd_angles)
-        c, s = np.cos(lp[2]), np.sin(lp[2])
-        world = np.stack([lp[0] + c * px - s * py, lp[1] + s * px + c * py], -1)
-        with torch.no_grad():
-            wd = self.map.wall_distance(torch.as_tensor(world, dtype=torch.float32)).numpy()
-        sel = np.nonzero((r < 0.99 * self.max_range) & (wd > self.detect_threshold))[0]
-        if sel.size > self.max_pts:
-            sel = sel[np.linspace(0, sel.size - 1, self.max_pts).round().astype(int)]
-        out = np.zeros((self.max_pts, 2), dtype=np.float32)
-        mask = np.zeros(self.max_pts, dtype=bool)
-        out[:sel.size, 0], out[:sel.size, 1] = px[sel], py[sel]
-        mask[:sel.size] = True
-        return out, mask
 
 
 class PlannerEnv:
@@ -167,5 +150,4 @@ def model_inputs(model, b: dict):
 
 def cost_ctx(b: dict) -> dict:
     """PathCost가 쓰는 ctx (런타임에 얻을 수 있는 정보만)."""
-    return {"v0": b["v0"], "raceline": b["rl"], "scan": b["scan"], "obstacles": b["obs"],
-            "obstacle_mask": b["obs_mask"]}
+    return {"v0": b["v0"], "raceline": b["rl"], "scan": b["scan"]}
