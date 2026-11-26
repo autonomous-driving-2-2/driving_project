@@ -25,7 +25,7 @@ git clone https://github.com/jimin1203/misys-forza-2026.git race_stack
 - 코드에 `/home/misys/forza_ws` 경로가 들어 있습니다. 위치가 다르면 `mppi_planner/config.yaml`의 `race_stack` 경로를 수정하세요.
 - 학습 결과(`runs/`)는 올리지 않습니다.
 
-## MPPI 실행
+## Base MPPI + 기본 Python PP 실행
 
 먼저 각 터미널에서 환경을 불러옵니다.
 
@@ -48,9 +48,71 @@ cd /home/misys/forza_ws/mppi_planner
 python3 ros_node.py
 ```
 
+
 ## TLN 예외상황 대응
 
 `tln_planner/`에서 MPPI 명령의 충돌 위험을 확인하고 TLN 등 대안 명령을 선택합니다. 실행 방법과 평가 범위는 [tln_planner/README.md](tln_planner/README.md)에 정리했습니다. 기존 MPPI/TLN 가중치는 유지하며, 이 노드를 사용할 때는 다른 `/drive` 발행 제어기를 함께 실행하지 않습니다.
+
+## Base MPPI + 튜닝한 C++ PP 실행
+
+이 모드에서는 Base MPPI가 `/local_waypoints`에 경로와 목표 속도를 보내고, C++ PP가 전방 곡률을 반영해 속도와 조향각을 계산한 뒤 `/drive`를 발행합니다.
+
+### 최초 한 번 · PP 패치 적용과 빌드
+
+시뮬레이터를 실행할 컨테이너 안에서 진행합니다. 아래 예시는 팀 저장소가 `~/forza_ws`에 있고 기존 ROS 2 스택이 빌드된 환경을 기준으로 합니다. 팀 저장소를 다른 위치에 받았다면 경로를 그에 맞게 바꾸세요.
+
+```bash
+cd ~/forza_ws
+git switch '#7_connect_cpp_pp'
+cd race_stack
+git apply --check ../patches/cpp_pp.patch && git apply ../patches/cpp_pp.patch
+```
+
+패치 기준은 `race_stack` 커밋 `bfba899`입니다. 이미 적용했는지는 `git apply --reverse --check ../patches/cpp_pp.patch`로 확인할 수 있습니다. 이 명령이 성공하면 빌드로 넘어갑니다. 패치에는 PP 소스, NUC2 파라미터, `hyhall12` 맵 속도 배율(`global_limit: 1.0`)이 포함됩니다. 같은 맵을 사용하는 다른 실행 모드에도 이 배율이 적용됩니다.
+
+```bash
+source /opt/ros/humble/setup.bash
+source ~/forza_ws/race_stack/install/setup.bash
+cd ~/forza_ws/race_stack
+colcon build --packages-select controller_cpp stack_master --symlink-install
+```
+
+### 주행 · 터미널 5개
+
+기존 주행을 종료한 뒤 각 터미널에서 위의 두 `source` 명령을 실행합니다. 터미널 1과 2는 기존 MPPI 실행과 같고, 터미널 3부터 상태 머신, MPPI, C++ PP를 각각 시작합니다.
+
+```bash
+# 터미널 1 · 시뮬레이터와 GT 위치추정
+ros2 launch stack_master base_system_launch.xml map_name:=hyhall12 pose_source:=gt
+
+# 터미널 2 · 장애물과 랩 기록 (기존 경로와 무장애물 비교 시 num_obstacles:=0)
+ros2 launch race_manager race_manager_launch.xml map_name:=hyhall12 seed:=2026 num_obstacles:=9 plot:=true
+
+# 터미널 3 · C++ PP에 상태와 파라미터 제공. 상태 머신 자체 경로는 별도 토픽으로 보냄
+ros2 run state_machine state_machine --ros-args -r __node:=state_machine \
+  --params-file "$(ros2 pkg prefix --share stack_master)/config/state_machine_params.yaml" \
+  -p mode:=timetrials -r /local_waypoints:=/state_machine/local_waypoints
+
+# 터미널 4 · Base MPPI 경로와 점별 목표 속도 발행
+cd ~/forza_ws/mppi_planner
+python3 ros_node.py --cpp-pp --race-stack ../race_stack --samples 0
+
+# 터미널 5 · C++ PP로 경로 추종
+ros2 launch controller_cpp controller_launch.xml mode:=PP racecar_version:=NUC2 LU_table:=SIM_linear
+```
+
+### 연결 확인
+
+환경을 불러온 터미널에서 발행자(`PUBLISHER`)와 컨트롤러 모드를 확인합니다.
+
+| 명령 | 기대 결과 |
+|---|---|
+| `ros2 topic info /local_waypoints --verbose` | 발행자 1개, 노드 이름 `mppi_planner` |
+| `ros2 topic info /drive --verbose` | 발행자 1개, 노드 이름 `controller` |
+| `ros2 param get /controller mode` | `PP` |
+
+RViz에서 **Add → By topic → /mppi_planner/markers → MarkerArray**를 선택하면 `plan`에 MPPI의 최종 경로가 표시됩니다.
+
 
 ## 작업 규칙
 

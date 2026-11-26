@@ -1,0 +1,291 @@
+diff --git a/controller_cpp/include/pp.hpp b/controller_cpp/include/pp.hpp
+index 5bcbe23..aa2f0b6 100755
+--- a/controller_cpp/include/pp.hpp
++++ b/controller_cpp/include/pp.hpp
+@@ -116,6 +116,9 @@ private:
+   double speed_adjust_lat_err(double global_speed, double lat_e_norm) const;
+   double speed_adjust_heading(double speed_command) const;
+ 
++
++double speed_limit_preview_curvature(double requested_speed) const;
++
+   double acc_scaling(double steer) const;
+   double speed_steer_scaling(double steer, double speed) const;
+ 
+diff --git a/controller_cpp/src/pp.cpp b/controller_cpp/src/pp.cpp
+index 941add7..53a93af 100755
+--- a/controller_cpp/src/pp.cpp
++++ b/controller_cpp/src/pp.cpp
+@@ -89,9 +89,34 @@ PP_Controller::main_loop(const std::string& state,
+     speed_command_ = global_speed;
+   }
+ 
+-  // 곡률 최신값을 반영해 감속
+-  speed_command_ = speed_adjust_lat_err(speed_command_, lat_e_norm);
+-  speed_command_ = speed_adjust_heading(speed_command_);
++  // 전방 곡률과 감속 거리에 따른 속도 제한
++// 각 감속 단계의 결과를 따로 저장
++const double speed_before = speed_command_;
++
++const double speed_after_curvature =
++    speed_limit_preview_curvature(speed_before);
++
++const double speed_after_lat =
++    speed_adjust_lat_err(speed_after_curvature, lat_e_norm);
++
++const double speed_after_heading =
++    speed_adjust_heading(speed_after_lat);
++
++speed_command_ = speed_after_heading;
++
++// 약 0.25초마다 출력: 현재 제어 주기 40 Hz 기준
++static unsigned int speed_debug_count = 0;
++
++if (++speed_debug_count % 10 == 0) {
++    logger_info(
++        "[SPEED_DEBUG] state=" + state_
++        + " before=" + std::to_string(speed_before)
++        + " curvature=" + std::to_string(speed_after_curvature)
++        + " lateral=" + std::to_string(speed_after_lat)
++        + " heading=" + std::to_string(speed_after_heading)
++        + " actual=" + std::to_string(speed_now_)
++    );
++}
+ 
+   // POSTPROCESS ...
+   double speed = std::isfinite(speed_command_) ? std::max(speed_command_, 0.0) : 0.0;
+@@ -102,6 +127,117 @@ PP_Controller::main_loop(const std::string& state,
+   return {speed, 0.0, 0.0, steering_angle, L1_point, L1_distance, idx_nearest_wp_};
+ }
+ 
++double PP_Controller::speed_limit_preview_curvature(
++    double requested_speed) const
++{
++    if (!std::isfinite(requested_speed) ||
++        !std::isfinite(speed_now_) ||
++        wp_.empty()) {
++        return 0.0;
++    }
++
++    // 실험용 설정값
++    constexpr double max_lat_acc = 4.8;       // 허용 횡가속도 [m/s^2]
++    constexpr double brake_decel = 2.2;       // 계획에 사용할 감속도 크기 [m/s^2]
++    constexpr double response_time = 0.2;     // 반응 지연 여유 [s]
++    constexpr double distance_margin = 0.3;   // 추가 거리 여유 [m]
++    constexpr double curvature_eps = 1e-6;   // 직선 판정 기준 [1/m]
++
++    const int nearest =
++        nearest_waypoint({pose_[0], pose_[1]}, wp_);
++
++    if (nearest < 0) {
++        return 0.0;
++    }
++
++    double limited_speed = std::max(0.0, requested_speed);
++    double distance_ahead = 0.0;
++
++    // 가장 강하게 속도를 제한한 지점의 정보
++int limiting_index = -1;
++double limiting_distance = 0.0;
++double limiting_curvature = 0.0;
++double limiting_corner_speed = 0.0;
++double limiting_braking_distance = 0.0;
++
++    const double current_speed = std::max(0.0, speed_now_);
++    const double reserve_distance =
++        current_speed * response_time + distance_margin;
++
++    for (int i = nearest; i < static_cast<int>(wp_.size()); ++i) {
++        // 웨이포인트 사이의 실제 좌표 거리 누적
++        if (i > nearest) {
++            const double dx = wp_[i][0] - wp_[i - 1][0];
++            const double dy = wp_[i][1] - wp_[i - 1][1];
++            const double segment_length = std::hypot(dx, dy);
++
++            if (!std::isfinite(segment_length)) {
++                return 0.0;
++            }
++
++            distance_ahead += segment_length;
++        }
++
++        // WpRow: [x, y, v, share, s, kappa, psi, ax]
++        const double curvature = std::abs(wp_[i][5]);
++
++        if (!std::isfinite(curvature)) {
++            return 0.0;
++        }
++
++        // 직선에 가까우면 곡률로 추가 제한하지 않음
++        if (curvature < curvature_eps) {
++            continue;
++        }
++
++        // 해당 코너 지점에서 허용할 속도의 제곱
++        const double corner_speed_squared =
++            max_lat_acc / curvature;
++
++        // 반응 지연과 여유 거리를 제외한 감속 가능 거리
++        const double braking_distance =
++            std::max(0.0, distance_ahead - reserve_distance);
++
++        // 해당 지점까지 감속할 수 있도록 현재 속도 상한 계산
++        const double allowed_speed_now = std::sqrt(
++            corner_speed_squared
++            + 2.0 * brake_decel * braking_distance
++        );
++
++        if (allowed_speed_now < limited_speed) {
++    limited_speed = allowed_speed_now;
++
++    limiting_index = i;
++    limiting_distance = distance_ahead;
++    limiting_curvature = curvature;
++    limiting_corner_speed = std::sqrt(corner_speed_squared);
++    limiting_braking_distance = braking_distance;
++}
++    }
++
++    // 40 Hz 기준 약 0.25초마다 출력
++static unsigned int preview_debug_count = 0;
++
++if (++preview_debug_count % 10 == 0) {
++    logger_info(
++        "[PREVIEW_DEBUG]"
++        " ay=" + std::to_string(max_lat_acc)
++        + " brake=" + std::to_string(brake_decel)
++        + " idx=" + std::to_string(limiting_index)
++        + " distance=" + std::to_string(limiting_distance)
++        + " braking_distance=" + std::to_string(limiting_braking_distance)
++        + " kappa=" + std::to_string(limiting_curvature)
++        + " corner_speed=" + std::to_string(limiting_corner_speed)
++        + " allowed=" + std::to_string(limited_speed)
++        + " actual=" + std::to_string(speed_now_)
++    );
++}
++
++return limited_speed;
++
++    return limited_speed;
++}
++
+ int PP_Controller::nearest_waypoint(const Vec2& position, const std::vector<WpRow>& waypoints) const {
+   if (waypoints.empty()) return -1;
+   int best = 0;
+@@ -120,11 +256,35 @@ PP_Controller::waypoint_at_distance_before_car(double distance,
+                                                const std::vector<WpRow>& waypoints,
+                                                int idx_waypoint_behind_car) const
+ {
+-  if (distance <= 0.0) distance = t_clip_min;
+-  const double waypoints_distance = 0.1; // 동일 가정
+-  const int d_index = static_cast<int>(distance/waypoints_distance + 0.5);
+-  const int idx = std::min((int)waypoints.size()-1, idx_waypoint_behind_car + d_index);
+-  return Vec2{ waypoints[idx][0], waypoints[idx][1] };
++  // Intersect the forward path with the vehicle-centered lookahead circle.
++  // No assumption about waypoint spacing; interpolate within each segment.
++  if (waypoints.empty()) return {pose_[0], pose_[1]};
++  const double radius = std::max(distance, t_clip_min);
++  const double cy = std::cos(pose_[2]), sy = std::sin(pose_[2]);
++  Vec2 fallback{pose_[0], pose_[1]};
++  const int first = std::max(0, idx_waypoint_behind_car - 1);
++  for (int i = first; i < static_cast<int>(waypoints.size()); ++i) {
++    const double ax = waypoints[i][0] - pose_[0];
++    const double ay = waypoints[i][1] - pose_[1];
++    if (ax * cy + ay * sy > 0.0) fallback = {waypoints[i][0], waypoints[i][1]};
++    if (i + 1 >= static_cast<int>(waypoints.size())) break;
++    const double dx = waypoints[i+1][0] - waypoints[i][0];
++    const double dy = waypoints[i+1][1] - waypoints[i][1];
++    const double a = dx*dx + dy*dy;
++    if (a < 1e-12) continue;
++    const double b = 2.0 * (ax*dx + ay*dy);
++    const double c = ax*ax + ay*ay - radius*radius;
++    const double disc = b*b - 4.0*a*c;
++    if (disc < 0.0) continue;
++    // Larger root is the exit from the circle in path order.
++    const double t = (-b + std::sqrt(disc)) / (2.0*a);
++    if (t < 0.0 || t > 1.0) continue;
++    const double x = ax + t*dx, y = ay + t*dy;
++    if (x*cy + y*sy <= 0.0) continue;
++    return {pose_[0] + x, pose_[1] + y};
++  }
++  // A truncated local path may end before the requested circle.
++  return fallback;
+ }
+ 
+ std::pair<double,double> PP_Controller::calc_lateral_error_norm() const {
+@@ -228,7 +388,10 @@ double PP_Controller::trailing_controller(double global_speed) {
+ std::pair<PP_Controller::Vec2,double>
+ PP_Controller::calc_L1_point(double lateral_error) {
+   idx_nearest_wp_ = nearest_waypoint({pose_[0], pose_[1]}, wp_);
+-  if (idx_nearest_wp_ < 0) idx_nearest_wp_ = 0;
++  if (idx_nearest_wp_ < 0) {
++    curvature_waypoints_ = 0.0;
++    return {{pose_[0], pose_[1]}, 0.0};
++  }
+ 
+   if ((int)wp_.size() - idx_nearest_wp_ > 2) {
+     // 평균 곡률
+@@ -242,7 +405,8 @@ PP_Controller::calc_L1_point(double lateral_error) {
+   L1_distance = clip(L1_distance, lower_bound, t_clip_max);
+ 
+   Vec2 L1_point = waypoint_at_distance_before_car(L1_distance, wp_, idx_nearest_wp_);
+-  return {L1_point, L1_distance};
++  // Steering uses the actual chord, including the short-path fallback.
++  return {L1_point, std::hypot(L1_point[0]-pose_[0], L1_point[1]-pose_[1])};
+ }
+ 
+ double PP_Controller::calc_steering_angle(const Vec2& L1_point,
+@@ -263,24 +427,18 @@ double PP_Controller::calc_steering_angle(const Vec2& L1_point,
+   }
+   const double speed_for_lu = speed_adjust_lat_err(speed_la_for_lu, lat_e_norm);
+ 
+-  // eta
+-  const Vec2 L1_vec{ L1_point[0] - pose_[0], L1_point[1] - pose_[1] };
+-  const double L1_norm = std::hypot(L1_vec[0], L1_vec[1]);
+-  double eta = 0.0;
+-  if (L1_norm <= 1e-8) {
+-    logger_warn("[PP] norm(L1_vector)==0, eta=0");
+-  } else {
+-    const double dot = (-std::sin(yaw))*L1_vec[0] + ( std::cos(yaw))*L1_vec[1];
+-    eta = std::asin( clip(dot / L1_norm, -1.0, 1.0) );
+-  }
+-
+-  double steer = std::atan( 2.0*wheelbase*std::sin(eta) / std::max(1e-6, L1_distance) );
++  // In vehicle coordinates y_left/r^2 gives half the pursuit curvature.
++  const double dx = L1_point[0] - pose_[0];
++  const double dy = L1_point[1] - pose_[1];
++  const double r2 = dx*dx + dy*dy;
++  const double y_left = -std::sin(yaw)*dx + std::cos(yaw)*dy;
++  double steer = r2 > 1e-12 ? std::atan(2.0*wheelbase*y_left/r2) : 0.0;
+ 
+   steer = acc_scaling(steer);
+   steer = speed_steer_scaling(steer, speed_for_lu);
+ 
+   // velocity-based scaling
+-  steer *= clip(1.0 + (speed_now_/10.0), 1.0, 1.25);
++  // steer *= clip(1.0 + (speed_now_/10.0), 1.0, 1.25);
+ 
+   // rate limit
+   const double threshold = 0.42;
+diff --git a/stack_master/config/NUC2/l1_params.yaml b/stack_master/config/NUC2/l1_params.yaml
+index 5c01cda..7d1e62d 100755
+--- a/stack_master/config/NUC2/l1_params.yaml
++++ b/stack_master/config/NUC2/l1_params.yaml
+@@ -4,7 +4,7 @@ controller:
+     t_clip_max: 6.0
+     # m_l1: 0.583
+     # q_l1: -0.167
+-    m_l1: 0.575
++    m_l1: 0.35
+     q_l1: 0.04
+     speed_lookahead: 0.0
+     lat_err_coeff: 0.1
+diff --git a/stack_master/maps/hyhall12/speed_scaling.yaml b/stack_master/maps/hyhall12/speed_scaling.yaml
+index 0d9e104..a796011 100644
+--- a/stack_master/maps/hyhall12/speed_scaling.yaml
++++ b/stack_master/maps/hyhall12/speed_scaling.yaml
+@@ -1,3 +1,3 @@
+ speed_scaler:
+   ros__parameters:
+-    global_limit: 0.25
++    global_limit: 1.0
