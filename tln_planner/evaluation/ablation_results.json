@@ -1,0 +1,980 @@
+[
+  {
+    "name": "dynamic_creep_h0.45_speed1.04_without_guard",
+    "config": {
+      "name": "dynamic_creep_h0.45_speed1.04_without_guard",
+      "family": "dynamic",
+      "horizon": 0.45,
+      "boost": 1.04,
+      "margin": 0.015,
+      "speeds": [
+        0.0,
+        0.5,
+        1.0,
+        1.5,
+        2.5,
+        4.0
+      ],
+      "ablation": "without_guard"
+    },
+    "completed": 6,
+    "total": 8,
+    "collisions": 2,
+    "timeouts": 0,
+    "paired_completed": 6,
+    "baseline_paired_mean_s": 10.428333333333155,
+    "candidate_paired_mean_s": 10.216666666666665,
+    "paired_improvement_pct": 2.029726706087522,
+    "penalized_mean_s": 13.9125,
+    "cases": [
+      {
+        "config": {
+          "name": "dynamic_creep_h0.45_speed1.04_without_guard",
+          "family": "dynamic",
+          "horizon": 0.45,
+          "boost": 1.04,
+          "margin": 0.015,
+          "speeds": [
+            0.0,
+            0.5,
+            1.0,
+            1.5,
+            2.5,
+            4.0
+          ],
+          "ablation": "without_guard"
+        },
+        "seed": 9700,
+        "obstacle_count": 8,
+        "termination": "lap",
+        "success": true,
+        "elapsed_s": 9.78,
+        "penalized_time_s": 9.78,
+        "progress_m": 41.90463240105252,
+        "travel_m": 43.89461033512679,
+        "counts": {
+          "unguarded_boosted_main": 196
+        },
+        "observer_max_error": 4.440892098500626e-16,
+        "guard_latency_ms": {
+          "p50": 0.006001000087962893,
+          "p95": 0.0072843999419092125,
+          "max": 0.033561000009285635
+        },
+        "wall_time_s": 12.093227987999967
+      },
+      {
+        "config": {
+          "name": "dynamic_creep_h0.45_speed1.04_without_guard",
+          "family": "dynamic",
+          "horizon": 0.45,
+          "boost": 1.04,
+          "margin": 0.015,
+          "speeds": [
+            0.0,
+            0.5,
+            1.0,
+            1.5,
+            2.5,
+            4.0
+          ],
+          "ablation": "without_guard"
+        },
+        "seed": 9701,
+        "obstacle_count": 9,
+        "termination": "lap",
+        "success": true,
+        "elapsed_s": 10.13,
+        "penalized_time_s": 10.13,
+        "progress_m": 41.90463240105252,
+        "travel_m": 47.29372579109047,
+        "counts": {
+          "unguarded_boosted_main": 203
+        },
+        "observer_max_error": 8.881784197001252e-16,
+        "guard_latency_ms": {
+          "p50": 0.005349499986095907,
+          "p95": 0.006334650078088089,
+          "max": 0.02882500007217459
+        },
+        "wall_time_s": 11.773045759999945
+      },
+      {
+        "config": {
+          "name": "dynamic_creep_h0.45_speed1.04_without_guard",
+          "family": "dynamic",
+          "horizon": 0.45,
+          "boost": 1.04,
+          "margin": 0.015,
+          "speeds": [
+            0.0,
+            0.5,
+            1.0,
+            1.5,
+            2.5,
+            4.0
+          ],
+          "ablation": "without_guard"
+        },
+        "seed": 9702,
+        "obstacle_count": 9,
+        "termination": "lap",
+        "success": true,
+        "elapsed_s": 10.78,
+        "penalized_time_s": 10.78,
+        "progress_m": 41.90463240105252,
+        "travel_m": 48.19588580824256,
+        "counts": {
+          "unguarded_boosted_main": 216
+        },
+        "observer_max_error": 8.881784197001252e-16,
+        "guard_latency_ms": {
+          "p50": 0.005377999968914082,
+          "p95": 0.006111100015004921,
+          "max": 0.008124000032694312
+        },
+        "wall_time_s": 12.47951468000008
+      },
+      {
+        "config": {
+          "name": "dynamic_creep_h0.45_speed1.04_without_guard",
+          "family": "dynamic",
+          "horizon": 0.45,
+          "boost": 1.04,
+          "margin": 0.015,
+          "speeds": [
+            0.0,
+            0.5,
+            1.0,
+            1.5,
+            2.5,
+            4.0
+          ],
+          "ablation": "without_guard"
+        },
+        "seed": 9703,
+        "obstacle_count": 9,
+        "termination": "lap",
+        "success": true,
+        "elapsed_s": 10.26,
+        "penalized_time_s": 10.26,
+        "progress_m": 41.90463240105252,
+        "travel_m": 47.30372662596638,
+        "counts": {
+          "unguarded_boosted_main": 206
+        },
+        "observer_max_error": 8.881784197001252e-16,
+        "guard_latency_ms": {
+          "p50": 0.005576000035034667,
+          "p95": 0.006619000032515031,
+          "max": 0.049734999947759206
+        },
+        "wall_time_s": 12.56040989099995
+      },
+      {
+        "config": {
+          "name": "dynamic_creep_h0.45_speed1.04_without_guard",
+          "family": "dynamic",
+          "horizon": 0.45,
+          "boost": 1.04,
+          "margin": 0.015,
+          "speeds": [
+            0.0,
+            0.5,
+            1.0,
+            1.5,
+            2.5,
+            4.0
+          ],
+          "ablation": "without_guard"
+        },
+        "seed": 9704,
+        "obstacle_count": 9,
+        "termination": "lap",
+        "success": true,
+        "elapsed_s": 10.34,
+        "penalized_time_s": 10.34,
+        "progress_m": 41.90463240105252,
+        "travel_m": 46.3647765512682,
+        "counts": {
+          "unguarded_boosted_main": 207
+        },
+        "observer_max_error": 8.881784197001252e-16,
+        "guard_latency_ms": {
+          "p50": 0.005803500016554608,
+          "p95": 0.009515749979982502,
+          "max": 0.04553700000542449
+        },
+        "wall_time_s": 13.900719967999976
+      },
+      {
+        "config": {
+          "name": "dynamic_creep_h0.45_speed1.04_without_guard",
+          "family": "dynamic",
+          "horizon": 0.45,
+          "boost": 1.04,
+          "margin": 0.015,
+          "speeds": [
+            0.0,
+            0.5,
+            1.0,
+            1.5,
+            2.5,
+            4.0
+          ],
+          "ablation": "without_guard"
+        },
+        "seed": 9705,
+        "obstacle_count": 9,
+        "termination": "lap",
+        "success": true,
+        "elapsed_s": 10.01,
+        "penalized_time_s": 10.01,
+        "progress_m": 41.90463240105252,
+        "travel_m": 45.98396405997261,
+        "counts": {
+          "unguarded_boosted_main": 201
+        },
+        "observer_max_error": 4.440892098500626e-16,
+        "guard_latency_ms": {
+          "p50": 0.00566500000331871,
+          "p95": 0.007091199995556961,
+          "max": 0.04274200000509154
+        },
+        "wall_time_s": 12.822296161000054
+      },
+      {
+        "config": {
+          "name": "dynamic_creep_h0.45_speed1.04_without_guard",
+          "family": "dynamic",
+          "horizon": 0.45,
+          "boost": 1.04,
+          "margin": 0.015,
+          "speeds": [
+            0.0,
+            0.5,
+            1.0,
+            1.5,
+            2.5,
+            4.0
+          ],
+          "ablation": "without_guard"
+        },
+        "seed": 9706,
+        "obstacle_count": 9,
+        "termination": "collision_wall",
+        "success": false,
+        "elapsed_s": 3.84,
+        "penalized_time_s": 25.0,
+        "progress_m": 11.972752114586516,
+        "travel_m": 14.18279486546161,
+        "counts": {
+          "unguarded_boosted_main": 77
+        },
+        "observer_max_error": 8.881784197001252e-16,
+        "guard_latency_ms": {
+          "p50": 0.005561000023135421,
+          "p95": 0.01314249999495587,
+          "max": 0.07285200001660996
+        },
+        "wall_time_s": 5.327455669999949
+      },
+      {
+        "config": {
+          "name": "dynamic_creep_h0.45_speed1.04_without_guard",
+          "family": "dynamic",
+          "horizon": 0.45,
+          "boost": 1.04,
+          "margin": 0.015,
+          "speeds": [
+            0.0,
+            0.5,
+            1.0,
+            1.5,
+            2.5,
+            4.0
+          ],
+          "ablation": "without_guard"
+        },
+        "seed": 9707,
+        "obstacle_count": 9,
+        "termination": "collision_wall",
+        "success": false,
+        "elapsed_s": 2.14,
+        "penalized_time_s": 25.0,
+        "progress_m": 5.786830188716792,
+        "travel_m": 7.092473183422638,
+        "counts": {
+          "unguarded_boosted_main": 43
+        },
+        "observer_max_error": 4.440892098500626e-16,
+        "guard_latency_ms": {
+          "p50": 0.006384500011336058,
+          "p95": 0.012489249974123583,
+          "max": 0.030186000003595836
+        },
+        "wall_time_s": 3.954228062000084
+      }
+    ]
+  },
+  {
+    "name": "dynamic_creep_h0.45_speed1.04_without_boost",
+    "config": {
+      "name": "dynamic_creep_h0.45_speed1.04_without_boost",
+      "family": "dynamic",
+      "horizon": 0.45,
+      "boost": 1.0,
+      "margin": 0.015,
+      "speeds": [
+        0.0,
+        0.5,
+        1.0,
+        1.5,
+        2.5,
+        4.0
+      ],
+      "ablation": "without_boost"
+    },
+    "completed": 8,
+    "total": 8,
+    "collisions": 0,
+    "timeouts": 0,
+    "paired_completed": 6,
+    "baseline_paired_mean_s": 10.428333333333155,
+    "candidate_paired_mean_s": 10.421666666666667,
+    "paired_improvement_pct": 0.06392840019007585,
+    "penalized_mean_s": 10.587499999999999,
+    "cases": [
+      {
+        "config": {
+          "name": "dynamic_creep_h0.45_speed1.04_without_boost",
+          "family": "dynamic",
+          "horizon": 0.45,
+          "boost": 1.0,
+          "margin": 0.015,
+          "speeds": [
+            0.0,
+            0.5,
+            1.0,
+            1.5,
+            2.5,
+            4.0
+          ],
+          "ablation": "without_boost"
+        },
+        "seed": 9700,
+        "obstacle_count": 8,
+        "termination": "lap",
+        "success": true,
+        "elapsed_s": 10.18,
+        "penalized_time_s": 10.18,
+        "progress_m": 41.90463240105252,
+        "travel_m": 43.98155973085963,
+        "counts": {
+          "boosted_main": 202,
+          "original_tln": 2
+        },
+        "observer_max_error": 8.881784197001252e-16,
+        "guard_latency_ms": {
+          "p50": 8.247499000049174,
+          "p95": 15.464649400018969,
+          "max": 26.489008999988073
+        },
+        "wall_time_s": 19.14279980799995
+      },
+      {
+        "config": {
+          "name": "dynamic_creep_h0.45_speed1.04_without_boost",
+          "family": "dynamic",
+          "horizon": 0.45,
+          "boost": 1.0,
+          "margin": 0.015,
+          "speeds": [
+            0.0,
+            0.5,
+            1.0,
+            1.5,
+            2.5,
+            4.0
+          ],
+          "ablation": "without_boost"
+        },
+        "seed": 9701,
+        "obstacle_count": 9,
+        "termination": "lap",
+        "success": true,
+        "elapsed_s": 10.48,
+        "penalized_time_s": 10.48,
+        "progress_m": 41.90463240105252,
+        "travel_m": 47.0067481469966,
+        "counts": {
+          "boosted_main": 206,
+          "original_tln": 4
+        },
+        "observer_max_error": 8.881784197001252e-16,
+        "guard_latency_ms": {
+          "p50": 7.977628999924491,
+          "p95": 10.666061800043279,
+          "max": 24.39909899999293
+        },
+        "wall_time_s": 17.24075827799993
+      },
+      {
+        "config": {
+          "name": "dynamic_creep_h0.45_speed1.04_without_boost",
+          "family": "dynamic",
+          "horizon": 0.45,
+          "boost": 1.0,
+          "margin": 0.015,
+          "speeds": [
+            0.0,
+            0.5,
+            1.0,
+            1.5,
+            2.5,
+            4.0
+          ],
+          "ablation": "without_boost"
+        },
+        "seed": 9702,
+        "obstacle_count": 9,
+        "termination": "lap",
+        "success": true,
+        "elapsed_s": 10.33,
+        "penalized_time_s": 10.33,
+        "progress_m": 41.90463240105252,
+        "travel_m": 45.88793117520341,
+        "counts": {
+          "boosted_main": 206,
+          "original_tln": 1
+        },
+        "observer_max_error": 8.881784197001252e-16,
+        "guard_latency_ms": {
+          "p50": 7.7508144999569595,
+          "p95": 8.460117250024268,
+          "max": 9.309005999966757
+        },
+        "wall_time_s": 14.633250613999962
+      },
+      {
+        "config": {
+          "name": "dynamic_creep_h0.45_speed1.04_without_boost",
+          "family": "dynamic",
+          "horizon": 0.45,
+          "boost": 1.0,
+          "margin": 0.015,
+          "speeds": [
+            0.0,
+            0.5,
+            1.0,
+            1.5,
+            2.5,
+            4.0
+          ],
+          "ablation": "without_boost"
+        },
+        "seed": 9703,
+        "obstacle_count": 9,
+        "termination": "lap",
+        "success": true,
+        "elapsed_s": 10.5,
+        "penalized_time_s": 10.5,
+        "progress_m": 41.90463240105252,
+        "travel_m": 47.03848565726463,
+        "counts": {
+          "boosted_main": 209,
+          "original_tln": 1
+        },
+        "observer_max_error": 8.881784197001252e-16,
+        "guard_latency_ms": {
+          "p50": 7.723863000137499,
+          "p95": 8.431342800031416,
+          "max": 10.254543999963062
+        },
+        "wall_time_s": 14.795708963000038
+      },
+      {
+        "config": {
+          "name": "dynamic_creep_h0.45_speed1.04_without_boost",
+          "family": "dynamic",
+          "horizon": 0.45,
+          "boost": 1.0,
+          "margin": 0.015,
+          "speeds": [
+            0.0,
+            0.5,
+            1.0,
+            1.5,
+            2.5,
+            4.0
+          ],
+          "ablation": "without_boost"
+        },
+        "seed": 9704,
+        "obstacle_count": 9,
+        "termination": "lap",
+        "success": true,
+        "elapsed_s": 10.620000000000001,
+        "penalized_time_s": 10.620000000000001,
+        "progress_m": 41.90463240105252,
+        "travel_m": 46.23192341302738,
+        "counts": {
+          "boosted_main": 212,
+          "original_tln": 1
+        },
+        "observer_max_error": 8.881784197001252e-16,
+        "guard_latency_ms": {
+          "p50": 7.650184499993884,
+          "p95": 8.326397850100875,
+          "max": 8.686174000104074
+        },
+        "wall_time_s": 14.58833491900009
+      },
+      {
+        "config": {
+          "name": "dynamic_creep_h0.45_speed1.04_without_boost",
+          "family": "dynamic",
+          "horizon": 0.45,
+          "boost": 1.0,
+          "margin": 0.015,
+          "speeds": [
+            0.0,
+            0.5,
+            1.0,
+            1.5,
+            2.5,
+            4.0
+          ],
+          "ablation": "without_boost"
+        },
+        "seed": 9705,
+        "obstacle_count": 9,
+        "termination": "lap",
+        "success": true,
+        "elapsed_s": 10.42,
+        "penalized_time_s": 10.42,
+        "progress_m": 41.90463240105252,
+        "travel_m": 45.94259226952034,
+        "counts": {
+          "boosted_main": 208,
+          "original_tln": 1
+        },
+        "observer_max_error": 8.881784197001252e-16,
+        "guard_latency_ms": {
+          "p50": 7.716017500115413,
+          "p95": 8.482952499889505,
+          "max": 12.16681999994762
+        },
+        "wall_time_s": 14.286701613000105
+      },
+      {
+        "config": {
+          "name": "dynamic_creep_h0.45_speed1.04_without_boost",
+          "family": "dynamic",
+          "horizon": 0.45,
+          "boost": 1.0,
+          "margin": 0.015,
+          "speeds": [
+            0.0,
+            0.5,
+            1.0,
+            1.5,
+            2.5,
+            4.0
+          ],
+          "ablation": "without_boost"
+        },
+        "seed": 9706,
+        "obstacle_count": 9,
+        "termination": "lap",
+        "success": true,
+        "elapsed_s": 11.09,
+        "penalized_time_s": 11.09,
+        "progress_m": 41.90463240105252,
+        "travel_m": 47.21689529309882,
+        "counts": {
+          "boosted_main": 208,
+          "alternative": 4,
+          "original_tln": 10
+        },
+        "observer_max_error": 8.881784197001252e-16,
+        "guard_latency_ms": {
+          "p50": 7.70830700002989,
+          "p95": 8.48928599998544,
+          "max": 26.831038999944212
+        },
+        "wall_time_s": 15.611613513000066
+      },
+      {
+        "config": {
+          "name": "dynamic_creep_h0.45_speed1.04_without_boost",
+          "family": "dynamic",
+          "horizon": 0.45,
+          "boost": 1.0,
+          "margin": 0.015,
+          "speeds": [
+            0.0,
+            0.5,
+            1.0,
+            1.5,
+            2.5,
+            4.0
+          ],
+          "ablation": "without_boost"
+        },
+        "seed": 9707,
+        "obstacle_count": 9,
+        "termination": "lap",
+        "success": true,
+        "elapsed_s": 11.08,
+        "penalized_time_s": 11.08,
+        "progress_m": 41.90463240105252,
+        "travel_m": 47.14360935702626,
+        "counts": {
+          "boosted_main": 215,
+          "original_tln": 5,
+          "alternative": 2
+        },
+        "observer_max_error": 8.881784197001252e-16,
+        "guard_latency_ms": {
+          "p50": 7.743739000034111,
+          "p95": 8.601372999919477,
+          "max": 9.821470000133559
+        },
+        "wall_time_s": 15.71890006500007
+      }
+    ]
+  },
+  {
+    "name": "dynamic_creep_h0.45_speed1.04_without_tln",
+    "config": {
+      "name": "dynamic_creep_h0.45_speed1.04_without_tln",
+      "family": "dynamic",
+      "horizon": 0.45,
+      "boost": 1.04,
+      "margin": 0.015,
+      "speeds": [
+        0.0,
+        0.5,
+        1.0,
+        1.5,
+        2.5,
+        4.0
+      ],
+      "ablation": "without_tln"
+    },
+    "completed": 8,
+    "total": 8,
+    "collisions": 0,
+    "timeouts": 0,
+    "paired_completed": 6,
+    "baseline_paired_mean_s": 10.428333333333155,
+    "candidate_paired_mean_s": 10.249999999999998,
+    "paired_improvement_pct": 1.7100847051285917,
+    "penalized_mean_s": 10.405,
+    "cases": [
+      {
+        "config": {
+          "name": "dynamic_creep_h0.45_speed1.04_without_tln",
+          "family": "dynamic",
+          "horizon": 0.45,
+          "boost": 1.04,
+          "margin": 0.015,
+          "speeds": [
+            0.0,
+            0.5,
+            1.0,
+            1.5,
+            2.5,
+            4.0
+          ],
+          "ablation": "without_tln"
+        },
+        "seed": 9700,
+        "obstacle_count": 8,
+        "termination": "lap",
+        "success": true,
+        "elapsed_s": 10.01,
+        "penalized_time_s": 10.01,
+        "progress_m": 41.90463240105252,
+        "travel_m": 45.01143022441244,
+        "counts": {
+          "boosted_main": 192,
+          "alternative": 8,
+          "main": 1
+        },
+        "observer_max_error": 8.881784197001252e-16,
+        "guard_latency_ms": {
+          "p50": 7.738859000028242,
+          "p95": 8.762458000194329,
+          "max": 10.07510799990996
+        },
+        "wall_time_s": 13.907927879999988
+      },
+      {
+        "config": {
+          "name": "dynamic_creep_h0.45_speed1.04_without_tln",
+          "family": "dynamic",
+          "horizon": 0.45,
+          "boost": 1.04,
+          "margin": 0.015,
+          "speeds": [
+            0.0,
+            0.5,
+            1.0,
+            1.5,
+            2.5,
+            4.0
+          ],
+          "ablation": "without_tln"
+        },
+        "seed": 9701,
+        "obstacle_count": 9,
+        "termination": "lap",
+        "success": true,
+        "elapsed_s": 10.07,
+        "penalized_time_s": 10.07,
+        "progress_m": 41.90463240105252,
+        "travel_m": 47.15340329624176,
+        "counts": {
+          "boosted_main": 198,
+          "alternative": 2,
+          "main": 2
+        },
+        "observer_max_error": 8.881784197001252e-16,
+        "guard_latency_ms": {
+          "p50": 7.643107999911081,
+          "p95": 8.320651999838446,
+          "max": 13.28529400007028
+        },
+        "wall_time_s": 13.84613282600003
+      },
+      {
+        "config": {
+          "name": "dynamic_creep_h0.45_speed1.04_without_tln",
+          "family": "dynamic",
+          "horizon": 0.45,
+          "boost": 1.04,
+          "margin": 0.015,
+          "speeds": [
+            0.0,
+            0.5,
+            1.0,
+            1.5,
+            2.5,
+            4.0
+          ],
+          "ablation": "without_tln"
+        },
+        "seed": 9702,
+        "obstacle_count": 9,
+        "termination": "lap",
+        "success": true,
+        "elapsed_s": 10.78,
+        "penalized_time_s": 10.78,
+        "progress_m": 41.90463240105252,
+        "travel_m": 48.20792310743051,
+        "counts": {
+          "boosted_main": 214,
+          "main": 1,
+          "alternative": 1
+        },
+        "observer_max_error": 8.881784197001252e-16,
+        "guard_latency_ms": {
+          "p50": 7.623295000030339,
+          "p95": 8.322895000083008,
+          "max": 8.626486000139266
+        },
+        "wall_time_s": 14.700468150000006
+      },
+      {
+        "config": {
+          "name": "dynamic_creep_h0.45_speed1.04_without_tln",
+          "family": "dynamic",
+          "horizon": 0.45,
+          "boost": 1.04,
+          "margin": 0.015,
+          "speeds": [
+            0.0,
+            0.5,
+            1.0,
+            1.5,
+            2.5,
+            4.0
+          ],
+          "ablation": "without_tln"
+        },
+        "seed": 9703,
+        "obstacle_count": 9,
+        "termination": "lap",
+        "success": true,
+        "elapsed_s": 10.27,
+        "penalized_time_s": 10.27,
+        "progress_m": 41.90463240105252,
+        "travel_m": 47.210993879075225,
+        "counts": {
+          "boosted_main": 204,
+          "main": 1,
+          "alternative": 1
+        },
+        "observer_max_error": 8.881784197001252e-16,
+        "guard_latency_ms": {
+          "p50": 7.640357000127551,
+          "p95": 8.341955600053552,
+          "max": 8.984262000012677
+        },
+        "wall_time_s": 13.866200888000094
+      },
+      {
+        "config": {
+          "name": "dynamic_creep_h0.45_speed1.04_without_tln",
+          "family": "dynamic",
+          "horizon": 0.45,
+          "boost": 1.04,
+          "margin": 0.015,
+          "speeds": [
+            0.0,
+            0.5,
+            1.0,
+            1.5,
+            2.5,
+            4.0
+          ],
+          "ablation": "without_tln"
+        },
+        "seed": 9704,
+        "obstacle_count": 9,
+        "termination": "lap",
+        "success": true,
+        "elapsed_s": 10.36,
+        "penalized_time_s": 10.36,
+        "progress_m": 41.90463240105252,
+        "travel_m": 46.42605612344312,
+        "counts": {
+          "boosted_main": 204,
+          "main": 1,
+          "alternative": 3
+        },
+        "observer_max_error": 8.881784197001252e-16,
+        "guard_latency_ms": {
+          "p50": 7.651689999875089,
+          "p95": 8.220463399970868,
+          "max": 9.312126999930115
+        },
+        "wall_time_s": 14.168230018000031
+      },
+      {
+        "config": {
+          "name": "dynamic_creep_h0.45_speed1.04_without_tln",
+          "family": "dynamic",
+          "horizon": 0.45,
+          "boost": 1.04,
+          "margin": 0.015,
+          "speeds": [
+            0.0,
+            0.5,
+            1.0,
+            1.5,
+            2.5,
+            4.0
+          ],
+          "ablation": "without_tln"
+        },
+        "seed": 9705,
+        "obstacle_count": 9,
+        "termination": "lap",
+        "success": true,
+        "elapsed_s": 10.01,
+        "penalized_time_s": 10.01,
+        "progress_m": 41.90463240105252,
+        "travel_m": 45.98396405997261,
+        "counts": {
+          "boosted_main": 201
+        },
+        "observer_max_error": 4.440892098500626e-16,
+        "guard_latency_ms": {
+          "p50": 7.707603000085328,
+          "p95": 8.498985649930544,
+          "max": 10.026719999814304
+        },
+        "wall_time_s": 13.76103808799985
+      },
+      {
+        "config": {
+          "name": "dynamic_creep_h0.45_speed1.04_without_tln",
+          "family": "dynamic",
+          "horizon": 0.45,
+          "boost": 1.04,
+          "margin": 0.015,
+          "speeds": [
+            0.0,
+            0.5,
+            1.0,
+            1.5,
+            2.5,
+            4.0
+          ],
+          "ablation": "without_tln"
+        },
+        "seed": 9706,
+        "obstacle_count": 9,
+        "termination": "lap",
+        "success": true,
+        "elapsed_s": 11.040000000000001,
+        "penalized_time_s": 11.040000000000001,
+        "progress_m": 41.90463240105252,
+        "travel_m": 48.873812548165525,
+        "counts": {
+          "boosted_main": 207,
+          "alternative": 11,
+          "main": 3
+        },
+        "observer_max_error": 8.881784197001252e-16,
+        "guard_latency_ms": {
+          "p50": 8.410694499957572,
+          "p95": 21.394018050034425,
+          "max": 48.78204400006325
+        },
+        "wall_time_s": 24.764802393999844
+      },
+      {
+        "config": {
+          "name": "dynamic_creep_h0.45_speed1.04_without_tln",
+          "family": "dynamic",
+          "horizon": 0.45,
+          "boost": 1.04,
+          "margin": 0.015,
+          "speeds": [
+            0.0,
+            0.5,
+            1.0,
+            1.5,
+            2.5,
+            4.0
+          ],
+          "ablation": "without_tln"
+        },
+        "seed": 9707,
+        "obstacle_count": 9,
+        "termination": "lap",
+        "success": true,
+        "elapsed_s": 10.700000000000001,
+        "penalized_time_s": 10.700000000000001,
+        "progress_m": 41.90463240105252,
+        "travel_m": 47.61340672366322,
+        "counts": {
+          "boosted_main": 207,
+          "alternative": 5,
+          "main": 2
+        },
+        "observer_max_error": 4.440892098500626e-16,
+        "guard_latency_ms": {
+          "p50": 16.72689899987745,
+          "p95": 43.93429560004733,
+          "max": 55.01056299999618
+        },
+        "wall_time_s": 40.511338055999886
+      }
+    ]
+  }
+]

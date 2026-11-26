@@ -24,4 +24,5 @@ roslog/
 # 내부 문서·메모는 공유하지 않음 (루트 README만)
 *.md
 !/README.md
+!/tln_planner/README.md
 tuning/specs/
