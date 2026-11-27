@@ -113,6 +113,20 @@ ros2 launch controller_cpp controller_launch.xml mode:=PP racecar_version:=NUC2 
 
 RViz에서 **Add → By topic → /mppi_planner/markers → MarkerArray**를 선택하면 `plan`에 MPPI의 최종 경로가 표시됩니다.
 
+현재까지 찾은 최적의 조합:
+
+- 모델: `mppi_base_planner/runs/t148/ckpt_006500.pt` (config: `config_t148.yaml`)
+- map: berlin
+- num_obstacles: 5
+- gap: true
+- hold_bonus: 200
+- m_l1: 0.40
+- max_lat_acc: 16
+- lat_err_coeff: 0.0
+- brake_decel: 3
+
+랩타임 10.5초~
+
 
 ## 작업 규칙
 
