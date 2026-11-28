@@ -569,10 +569,10 @@ index 0000000..81660e8
 +}
 diff --git a/controller_cpp/include/raceline_avoider.hpp b/controller_cpp/include/raceline_avoider.hpp
 new file mode 100644
-index 0000000..b4c0723
+index 0000000..b245b78
 --- /dev/null
 +++ b/controller_cpp/include/raceline_avoider.hpp
-@@ -0,0 +1,312 @@
+@@ -0,0 +1,327 @@
 +#pragma once
 +// Raceline-relative lateral-offset search (dynamic programming over stations).
 +//
@@ -604,6 +604,9 @@ index 0000000..b4c0723
 +  double w_hidden{20.0};        // narrow AND not yet visible: may be a dead end
 +  double max_curvature{1.2};    // path curvature bound from lateral motion [1/m]
 +  double w_curvature{0.5};
++  double late_gain{6.0}, late_distance{2.0};  // late-commitment offset weighting
++  double commit_offset{0.10};                 // car offset that locks the side [m]
++  double w_previous_open{3.0};                // side hysteresis before commitment
 +  double w_offset{3.0}, w_slope{4.0}, w_clearance{60.0}, w_previous{20.0};
 +  double speed_scale{1.0};      // raceline speed multiplier
 +  double max_speed{6.0};
@@ -736,12 +739,24 @@ index 0000000..b4c0723
 +      for (int j = 0; j < M; ++j) {
 +        const double d = lateral(j);
 +        if (d > r.d_left - p_.wall_margin || -d > r.d_right - p_.wall_margin) continue;
-+        double node = p_.w_offset*d*d;
++        // Late commitment: offsets close to the car cost more, so the car
++        // stays near the raceline while an obstacle is still far and swerves
++        // as late as its turning limit allows. Information about what lies
++        // behind the obstacle arrives in the meantime (no reversing allowed,
++        // so an early wide swerve into a side that later closes is fatal).
++        const double late = 1.0 + p_.late_gain*std::max(0.0, 1.0 - ahead/p_.late_distance);
++        double node = p_.w_offset*late*d*d;
 +        const double prev = previous_offset(s0 + ahead);
-+        // Hysteresis only against switching sides of an obstacle: free sections
-+        // must return to the raceline without being held at an old offset.
++        // Side hysteresis only once the car itself has moved to that side;
++        // before that the side stays open to new information.
++        // commit_offset < 0 restores the original (always-on) hysteresis.
++        const bool committed = std::isfinite(prev) &&
++            (p_.commit_offset < 0 || (d0*prev > 0.0 && std::abs(d0) > p_.commit_offset));
++        // Before commitment a weak pull keeps the side from flip-flopping on
++        // near-equal costs (seen: L/R alternating every few ticks until the
++        // car was boxed in); after commitment the full weight applies.
 +        if (std::isfinite(prev) && std::abs(prev) > 0.08 && d*prev < 0.0)
-+          node += p_.w_previous*(d-prev)*(d-prev);
++          node += (committed ? p_.w_previous : p_.w_previous_open)*(d-prev)*(d-prev);
 +        int hidden = -1;   // lazily evaluated line of sight
 +        for (int q = -Q; q <= Q; ++q) {
 +          const int i = j - q;
@@ -887,10 +902,10 @@ index 0000000..b4c0723
 +}  // namespace tracking
 diff --git a/controller_cpp/launch/mppi_controller_launch.xml b/controller_cpp/launch/mppi_controller_launch.xml
 new file mode 100644
-index 0000000..e81749d
+index 0000000..ac7b137
 --- /dev/null
 +++ b/controller_cpp/launch/mppi_controller_launch.xml
-@@ -0,0 +1,40 @@
+@@ -0,0 +1,46 @@
 +<launch>
 +  <arg name="max_speed" default="8.0"/>
 +  <arg name="map_name" default="berlin"/>
@@ -904,6 +919,9 @@ index 0000000..e81749d
 +  <arg name="max_braking" default="6.0"/>
 +  <arg name="max_acceleration" default="7.0"/>
 +  <arg name="dump_dir" default=""/>
++  <arg name="late_gain" default="6.0"/>
++  <arg name="late_distance" default="2.0"/>
++  <arg name="commit_offset" default="0.10"/>
 +  <arg name="log_period_ms" default="1000"/>
 +  <node pkg="controller_cpp" exec="mppi_controller_node" name="mppi_controller" output="screen">
 +    <param name="max_speed" value="$(var max_speed)"/>
@@ -927,6 +945,9 @@ index 0000000..e81749d
 +    <param name="avoid_soft_clearance" value="0.50"/>
 +    <param name="visibility_braking" value="$(var visibility_braking)"/>
 +    <param name="dump_dir" value="$(var dump_dir)"/>
++    <param name="late_gain" value="$(var late_gain)"/>
++    <param name="late_distance" value="$(var late_distance)"/>
++    <param name="commit_offset" value="$(var commit_offset)"/>
 +    <param name="log_period_ms" value="$(var log_period_ms)"/>
 +    <param name="map_yaml" value="$(find-pkg-prefix stack_master)/../../stack_master/maps/$(var map_name)/$(var map_name).yaml"/>
 +  </node>
@@ -945,10 +966,10 @@ index 0f5db12..ff17a8a 100755
    <depend>nav_msgs</depend>
 diff --git a/controller_cpp/src/mppi_controller_node.cpp b/controller_cpp/src/mppi_controller_node.cpp
 new file mode 100644
-index 0000000..536cc44
+index 0000000..1c92629
 --- /dev/null
 +++ b/controller_cpp/src/mppi_controller_node.cpp
-@@ -0,0 +1,440 @@
+@@ -0,0 +1,455 @@
 +#include "mppi_tracker.hpp"
 +#include "raceline_avoider.hpp"
 +#include <chrono>
@@ -1010,6 +1031,10 @@ index 0000000..536cc44
 +    avoider_settings_.w_offset=declare_parameter("avoid_w_offset",3.0);
 +    avoider_settings_.w_slope=declare_parameter("avoid_w_slope",4.0);
 +    avoider_settings_.w_previous=declare_parameter("avoid_w_previous",20.0);
++    avoider_settings_.late_gain=declare_parameter("late_gain",6.0);
++    avoider_settings_.late_distance=declare_parameter("late_distance",2.0);
++    avoider_settings_.commit_offset=declare_parameter("commit_offset",0.10);
++    avoider_settings_.w_previous_open=declare_parameter("w_previous_open",3.0);
 +    avoider_settings_.visibility_braking=declare_parameter("visibility_braking",7.0);
 +    avoider_=std::make_unique<tracking::RacelineAvoider>(avoider_settings_);
 +
@@ -1198,6 +1223,15 @@ index 0000000..536cc44
 +  }
 +  void tick() {
 +    const auto start=Clock::now();
++    // Simulator paused (all sensor streams stopped together, e.g. the WSL
++    // clock stepping back): nothing moves, so keep the controller's state
++    // instead of commanding a stop and resetting MPPI, which made the car
++    // brake hard and re-plan from scratch the moment the simulation resumed.
++    if (pose_ && pose_time_!=Clock::time_point{} && !fresh(pose_time_,start) &&
++        !fresh(odom_time_,start) && !fresh(scan_time_,start)) {
++      RCLCPP_WARN_THROTTLE(get_logger(),*get_clock(),2000,"All inputs paused together; holding state");
++      return;
++    }
 +    if (!pose_ || path_.size()<2 || !std::isfinite(speed_) ||
 +        !std::isfinite(yaw_rate_) || !std::isfinite(slip_) ||
 +        !fresh(path_time_,start)||!fresh(pose_time_,start)||
@@ -1288,7 +1322,9 @@ index 0000000..536cc44
 +  // when they are beside the rear half of the car. Remember non-wall scan
 +  // hits in the map frame so a stop next to an obstacle cannot "forget" it.
 +  void remember_obstacles(const sensor_msgs::msg::LaserScan& message) {
-+    const auto stamp=Clock::now();
++    // Age obstacle memory on the scan's own (simulation) time: wall-clock
++    // ageing erased the memory during simulator pauses.
++    const double stamp=rclcpp::Time(message.header.stamp).seconds();
 +    const double lx=scan_pose_.x+0.27*std::cos(scan_pose_.yaw), ly=scan_pose_.y+0.27*std::sin(scan_pose_.yaw);
 +    for (size_t i=0;i<message.ranges.size();++i) {
 +      const float r=message.ranges[i];
@@ -1300,7 +1336,7 @@ index 0000000..536cc44
 +      memory_[(cx<<32) ^ (cy & 0xffffffffL)]={x,y,stamp};
 +    }
 +    for (auto it=memory_.begin();it!=memory_.end();)
-+      it=std::chrono::duration<double>(stamp-it->second.time).count()>memory_seconds_ ? memory_.erase(it) : std::next(it);
++      it=(stamp-it->second.time>memory_seconds_ || stamp<it->second.time-1.0) ? memory_.erase(it) : std::next(it);
 +    for (const auto& [key,m]:memory_)
 +      if (std::hypot(m.x-pose_->x,m.y-pose_->y)<2.5) obstacles_.push_back({m.x,m.y});
 +  }
@@ -1355,7 +1391,7 @@ index 0000000..536cc44
 +  std::deque<Stamped> pose_history_;
 +  struct { double x,y,yaw; } scan_pose_{0,0,0};
 +  double stamp_gap_{0.0};
-+  struct Memory { double x,y; Clock::time_point time; };
++  struct Memory { double x,y,time; };
 +  std::unordered_map<long,Memory> memory_;
 +  double memory_seconds_{3.0};
 +  std::shared_ptr<const tracking::ClearanceGrid> grid_;
