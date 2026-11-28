@@ -201,6 +201,7 @@ class MppiPlannerNode:
             msg.drive.steering_angle = float(steer)
             msg.drive.speed = float(speed)
             self.drive_pub.publish(msg)
+        self.node.get_logger().info(f"[PATH_GUARD] {self.planner.guard.last_mode}", throttle_duration_sec=2.0)
         self.hist.append((speed, steer))
         self.lat_ms.append((time.perf_counter() - t0) * 1e3)
 

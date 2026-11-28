@@ -34,6 +34,7 @@ class World:
         self.raceline = Raceline(map_dir / "global_waypoints.json", track["raceline_key"])
         n_raw, fov, lc = int(sim["num_beams"]), float(sim["fov"]), sim["lidar"]
         self.num_beams = n_raw
+        self.raw_angles = np.linspace(-fov/2, fov/2, n_raw)
         self.lidar = LidarProcessor(n_raw, fov, lc["first_beam"], lc["last_beam"], lc["beams"], lc["max_range"])
         # 장애물 판별용 벽 거리장: 시뮬레이터 물리/스캔과 같은 <map>_orig 맵
         self.map = MapGeometry(str(map_dir / f"{track['map_name']}_orig.yaml"), n_raw, fov)
@@ -73,7 +74,7 @@ class World:
         rl_ego = torch.stack([ex, ey, q["v"]], -1).numpy()
 
         obs, mask = self.detect_obstacles(scan_raw, lp)
-        return {"scan": scan.astype(np.float32), "vel": vel, "acc": np.asarray(acc, dtype=np.float32),
+        return {"lidar_pose": lp, "raw_scan": np.asarray(scan_raw), "raw_angles": self.raw_angles, "scan": scan.astype(np.float32), "vel": vel, "acc": np.asarray(acc, dtype=np.float32),
                 "hist": np.asarray(hist, dtype=np.float32), "rl": rl_ego.astype(np.float32), "obs": obs,
                 "obs_mask": mask, "v0": np.float32(np.hypot(vel[0], vel[1]))}
 

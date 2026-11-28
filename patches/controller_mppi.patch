@@ -1,0 +1,817 @@
+diff --git a/controller_cpp/CMakeLists.txt b/controller_cpp/CMakeLists.txt
+index c1b7d0a..1d6b068 100755
+--- a/controller_cpp/CMakeLists.txt
++++ b/controller_cpp/CMakeLists.txt
+@@ -11,6 +11,7 @@ find_package(rclcpp REQUIRED)
+ find_package(rcl_interfaces REQUIRED)
+ find_package(ament_index_cpp REQUIRED)
+ find_package(yaml-cpp REQUIRED)
++find_package(PNG REQUIRED)
+ find_package(ackermann_msgs REQUIRED)
+ find_package(geometry_msgs REQUIRED)
+ find_package(nav_msgs REQUIRED)
+@@ -54,4 +55,11 @@ install(DIRECTORY cfg
+   DESTINATION share/${PROJECT_NAME}
+ )
+ 
++add_executable(mppi_controller_node src/mppi_controller_node.cpp)
++target_link_libraries(mppi_controller_node yaml-cpp PNG::PNG)
++target_compile_options(mppi_controller_node PRIVATE -O3 -Wall -Wextra)
++ament_target_dependencies(mppi_controller_node
++  rclcpp ackermann_msgs geometry_msgs nav_msgs sensor_msgs visualization_msgs f110_msgs)
++install(TARGETS mppi_controller_node DESTINATION lib/${PROJECT_NAME})
++
+ ament_package()
+diff --git a/controller_cpp/package.xml b/controller_cpp/package.xml
+index 0f5db12..ff17a8a 100755
+--- a/controller_cpp/package.xml
++++ b/controller_cpp/package.xml
+@@ -12,6 +12,7 @@
+   <depend>rcl_interfaces</depend>
+   <depend>ament_index_cpp</depend>
+   <depend>yaml-cpp</depend>
++  <depend>libpng-dev</depend>
+   <depend>ackermann_msgs</depend>
+   <depend>geometry_msgs</depend>
+   <depend>nav_msgs</depend>
+diff --git a/controller_cpp/include/mppi_tracker.hpp b/controller_cpp/include/mppi_tracker.hpp
+new file mode 100644
+index 0000000..b6e519f
+--- /dev/null
++++ b/controller_cpp/include/mppi_tracker.hpp
+@@ -0,0 +1,450 @@
++#pragma once
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <limits>
++#include <random>
++#include <vector>
++#include <memory>
++#include "clearance_grid.hpp"
++
++namespace tracking {
++struct Point { double x, y; };
++struct Waypoint { double x, y, speed; };
++struct State { double x, y, yaw, speed, steer; double yaw_rate{0.0}, slip{0.0}; };
++struct Control { double acceleration{0.0}, steer{0.0}; };
++struct Settings {
++  bool replan_speed{false};
++  int samples{256}, horizon{24};
++  double dt{0.05}, wheelbase{0.3302}, rear_length{0.17145};
++  double max_speed{3.0}, max_steer{0.4189}, steer_rate{1.5};
++  double acceleration{2.0}, braking{5.0}, lateral_acceleration{3.0};
++  double straight_acceleration{2.0}, straight_gain{2.0};
++  double temperature{0.5}, acceleration_noise{2.0}, steer_noise{0.16};
++  double path_weight{30.0}, heading_weight{3.0}, speed_weight{1.0};
++  double collision_radius{0.14}, clearance{0.30};
++  double clearance_speed_gain{0.0};
++};
++struct Reference { double x, y, heading, speed, remaining; };
++struct Result {
++  double speed{0.0}, steer{0.0}, cost{0.0};
++  bool feasible{false};
++  int feasible_samples{0};
++  double clearance{0.0};
++  double geometry_speed{0.0}, optimized_speed{0.0}, tracking_speed{0.0}, steering_speed{0.0};
++  std::vector<State> prediction;
++};
++
++class MppiTracker {
++ public:
++  explicit MppiTracker(Settings settings) : p_(settings), nominal_(p_.horizon) {}
++  void set_map(std::shared_ptr<const ClearanceGrid> map) { map_=std::move(map); }
++  void reset() {
++    std::fill(nominal_.begin(), nominal_.end(), Control{});
++    initialized_ = false;
++  }
++  Reference reference(const State& state, const std::vector<Waypoint>& path) const {
++    double best = std::numeric_limits<double>::infinity();
++    Reference result{};
++    std::vector<double> local_remaining;
++    if(active_path_!=&path) {
++      local_remaining.assign(path.size(),0.0);
++      for (int i=static_cast<int>(path.size())-2;i>=0;--i)
++        local_remaining[i]=local_remaining[i+1]+std::hypot(path[i+1].x-path[i].x,path[i+1].y-path[i].y);
++    }
++    const auto& remaining=active_path_==&path ? remaining_cache_ : local_remaining;
++    for (size_t i=0; i+1<path.size(); ++i) {
++      const double dx=path[i+1].x-path[i].x, dy=path[i+1].y-path[i].y;
++      const double squared=dx*dx+dy*dy;
++      if (squared < 1e-10) continue;
++      const double t=std::clamp(((state.x-path[i].x)*dx+(state.y-path[i].y)*dy)/squared,0.0,1.0);
++      const double x=path[i].x+t*dx, y=path[i].y+t*dy;
++      const double distance=(state.x-x)*(state.x-x)+(state.y-y)*(state.y-y);
++      if (distance < best) {
++        best=distance;
++        result={x,y,std::atan2(dy,dx),
++                path[i].speed+t*(path[i+1].speed-path[i].speed),
++                remaining[i]-t*std::sqrt(squared)};
++      }
++    }
++    return result;
++  }
++  // Geometry is unchanged. Non-positive input points remain explicit stops.
++  std::vector<Waypoint> speed_profile(const std::vector<Waypoint>& input) const {
++    auto path=input;
++    if(!p_.replan_speed || path.size()<3) return path;
++    std::vector<double> s(path.size(),0.0);
++    for(size_t i=1;i<path.size();++i)
++      s[i]=s[i-1]+std::hypot(path[i].x-path[i-1].x,path[i].y-path[i-1].y);
++    if(s.back()<0.1) return input;
++    const auto at=[&](double q) {
++      auto it=std::upper_bound(s.begin(),s.end(),q);
++      size_t j=std::clamp<size_t>(it-s.begin(),1,s.size()-1);
++      double t=std::clamp((q-s[j-1])/std::max(1e-9,s[j]-s[j-1]),0.0,1.0);
++      return Point{path[j-1].x+t*(path[j].x-path[j-1].x),
++                   path[j-1].y+t*(path[j].y-path[j-1].y)};
++    };
++    const double window=std::min(0.35,s.back()/3.0);
++    for(size_t i=0;i<path.size();++i) {
++      const double center=std::clamp(s[i],window,s.back()-window);
++      const auto a=at(center-window),b=at(center),c=at(center+window);
++      const double ax=b.x-a.x,ay=b.y-a.y,bx=c.x-b.x,by=c.y-b.y;
++      const double curvature=2.0*std::abs(ax*by-ay*bx)/std::max(1e-9,
++        std::hypot(ax,ay)*std::hypot(bx,by)*std::hypot(c.x-a.x,c.y-a.y));
++      path[i].speed=input[i].speed<=0.01 ? 0.0 :
++        std::min(p_.max_speed,std::sqrt(p_.lateral_acceleration/std::max(1e-5,curvature)));
++    }
++    path.back().speed=0.0; // Stop within the currently validated local path.
++    const auto limits=path;
++    for(size_t i=0;i<path.size();++i) {
++      for(size_t j=i+1;j<path.size();++j) {
++        if(limits[j].speed>=limits[i].speed) continue;
++        const double d=std::max(0.0,s[j]-s[i]-0.15),bt=p_.braking*0.15;
++        path[i].speed=std::min(path[i].speed,-bt+std::sqrt(bt*bt+
++          limits[j].speed*limits[j].speed+2.0*p_.braking*d));
++      }
++    }
++    return path;
++  }
++  Result solve(State initial, const std::vector<Waypoint>& input_path,
++               const std::vector<Point>& obstacles) {
++    const auto revised_path=p_.replan_speed ? speed_profile(input_path) : std::vector<Waypoint>{};
++    const auto& path=p_.replan_speed ? revised_path : input_path;
++    if (path.size()<2) return {};
++    if (std::all_of(path.begin(),path.end(),[](const Waypoint& w){return w.speed<=0.01;})) {
++      reset();Result hold;hold.feasible=true;hold.steer=initial.steer;
++      hold.prediction.push_back(initial);hold.clearance=distance(initial,obstacles);
++      return hold;
++    }
++    // Receding horizon warm start; blend with geometric tracking to follow new plans.
++    remaining_cache_.assign(path.size(),0.0);
++    for(int i=static_cast<int>(path.size())-2;i>=0;--i)
++      remaining_cache_[i]=remaining_cache_[i+1]+std::hypot(path[i+1].x-path[i].x,path[i+1].y-path[i].y);
++    active_path_=&path;
++    State seed_state=initial;
++    for (int t=0;t<p_.horizon;++t) {
++      Control seed=tracking_seed(seed_state,path,0.35,p_.max_speed);
++      const Control old=nominal_[std::min(t+1,p_.horizon-1)];
++      nominal_[t]=initialized_ ? Control{0.8*old.acceleration+0.2*seed.acceleration,
++                                         0.8*old.steer+0.2*seed.steer} : seed;
++      nominal_[t]=limit_control(seed_state,nominal_[t],path,distance(seed_state,obstacles));
++      seed_state=step(seed_state,nominal_[t]);
++    }
++    initialized_=true;
++    std::vector<std::vector<Control>> controls(p_.samples, std::vector<Control>(p_.horizon));
++    std::vector<double> costs(p_.samples);
++    std::vector<bool> safe(p_.samples,true);
++    const double initial_clearance=distance(initial,obstacles);
++    const double initial_remaining=reference(initial,path).remaining;
++    const double required_clearance=std::max(0.001,std::min(p_.collision_radius,initial_clearance));
++    double minimum=std::numeric_limits<double>::infinity();
++    int best=-1, feasible_count=0;
++    for (int k=0;k<p_.samples;++k) {
++      State state=initial;
++      double state_clearance=initial_clearance;
++      double total=0.0;
++      Control previous_noise{};
++      constexpr double correlation=0.8;
++      const double innovation_scale=std::sqrt(1.0-correlation*correlation);
++      for (int t=0;t<p_.horizon;++t) {
++        const double scale=t==0 ? 1.0 : innovation_scale;
++        const double ea=k==0 ? 0.0 : correlation*previous_noise.acceleration+
++                                                   scale*gaussian_(random_)*p_.acceleration_noise;
++        const double es=k==0 ? 0.0 : correlation*previous_noise.steer+
++                                                   scale*gaussian_(random_)*p_.steer_noise;
++        controls[k][t]={std::clamp(nominal_[t].acceleration+ea,-p_.braking,std::max(p_.acceleration,p_.straight_acceleration)),
++                        std::clamp(nominal_[t].steer+es,-p_.max_steer,p_.max_steer)};
++        // Deterministic braking/turning candidates keep the proposal diverse
++        // when the shifted nominal trajectory is no longer collision-free.
++        if (k>=1 && k<=15) {
++          const double acceleration=std::array<double,3>{-p_.braking,0.0,0.7}[(k-1)/5];
++          const double steering=std::array<double,5>{-p_.max_steer,-0.2,0.0,0.2,p_.max_steer}[(k-1)%5];
++          controls[k][t]={acceleration,steering};
++        }
++        if (k>=16 && k<=30)
++          controls[k][t]=tracking_seed(state,path,
++            std::array<double,3>{0.25,0.6,1.0}[(k-16)/5],
++            std::array<double,5>{0.5,0.8,1.2,1.6,p_.max_speed}[(k-16)%5]);
++        if (k>=31 && k<=54) {
++          const int proposal=k-31;
++          const double direction=proposal<12 ? -1.0 : 1.0;
++          const double duration=std::array<double,3>{0.4,0.8,1.2}[(proposal%12)/4];
++          const double speed_cap=std::array<double,4>{0.6,1.0,1.5,p_.max_speed}[proposal%4];
++          controls[k][t]=tracking_seed(state,path,0.6,speed_cap);
++          if(t*p_.dt<duration) controls[k][t].steer=direction*p_.max_steer;
++          else if(t*p_.dt<1.5*duration) controls[k][t].steer=-direction*p_.max_steer;
++        }
++        if (k>=55 && k<=74) {
++          const double target_speed=std::array<double,4>{0.08,0.12,0.2,0.3}[(k-55)/5];
++          controls[k][t]={2.0*(target_speed-state.speed),
++            std::array<double,5>{-p_.max_steer,-0.2,0.0,0.2,p_.max_steer}[(k-55)%5]};
++        }
++        controls[k][t]=limit_control(state,controls[k][t],path,state_clearance);
++        const State next=step(state,controls[k][t]);
++        state_clearance=distance(next,obstacles);
++        safe[k]=safe[k] && state_clearance+1e-6>=required_clearance;
++        total+=stage_cost(next,path,obstacles);
++        // Clearance is a soft preference outside the hard envelope. Without
++        // progress reward it can make standing still cheaper than a safe turn.
++        total-=15.0*(initial_remaining-reference(next,path).remaining);
++        total+=0.1*std::pow(controls[k][t].acceleration,2)
++               +0.5*std::pow((next.steer-state.steer)/p_.dt,2);
++        // Whiten the AR(1) proposal for its Gaussian mean-shift correction.
++        const Control prior=t==0 ? Control{} : nominal_[t-1];
++        if (k==0 || k>74) total+=p_.temperature*
++          ((nominal_[t].acceleration-correlation*prior.acceleration)*
++           (ea-correlation*previous_noise.acceleration)/std::pow(scale*p_.acceleration_noise,2)
++           +(nominal_[t].steer-correlation*prior.steer)*
++           (es-correlation*previous_noise.steer)/std::pow(scale*p_.steer_noise,2));
++        previous_noise={ea,es};
++        state=next;
++      }
++      // Inside the conservative envelope, only forward trajectories that never
++      // reduce existing clearance and exit the envelope are admissible.
++      safe[k]=safe[k] && (initial_clearance>=p_.collision_radius ||
++                         distance(state,obstacles)>=p_.collision_radius);
++      costs[k]=total;
++      if (safe[k]) {
++        ++feasible_count;
++        if (total<minimum) { minimum=total; best=k; }
++      }
++    }
++    if (best<0) { reset();active_path_=nullptr; Result stopped; stopped.clearance=initial_clearance; return stopped; }
++    std::vector<Control> update(p_.horizon);
++    double sum=0.0;
++    for (int k=0;k<p_.samples;++k) {
++      const double weight=safe[k] ? std::exp(-(costs[k]-minimum)/p_.temperature) : 0.0;
++      sum+=weight;
++      for (int t=0;t<p_.horizon;++t) {
++        update[t].acceleration+=weight*controls[k][t].acceleration;
++        update[t].steer+=weight*controls[k][t].steer;
++      }
++    }
++    for (auto& u:update) { u.acceleration/=sum; u.steer/=sum; }
++    Result result=rollout(initial,update,path,obstacles);
++    // A weighted mean of collision-free samples can collide; validate the mean.
++    if (!result.feasible) {
++      update=controls[best];
++      result=rollout(initial,update,path,obstacles);
++    }
++    if (result.feasible) nominal_=update;
++    else reset();
++    result.feasible_samples=feasible_count;
++    result.clearance=initial_clearance;
++    const auto current_ref=reference(initial,path);
++    const double tracking_error=std::hypot(initial.x-current_ref.x,initial.y-current_ref.y);
++    const double heading_error=std::abs(wrap(initial.yaw-current_ref.heading));
++    const double protection=1.0/(1.0+2.5*std::max(0.0,tracking_error-0.15)
++                                      +1.5*std::max(0.0,heading_error-0.35));
++    const double steer=std::max(std::abs(initial.steer),std::abs(result.steer));
++    const double steering_speed=std::sqrt(p_.lateral_acceleration*p_.wheelbase/
++                                          std::max(1e-4,std::abs(std::tan(steer))));
++    result.geometry_speed=current_ref.speed;
++    result.optimized_speed=result.speed;
++    result.tracking_speed=std::max(0.0,current_ref.speed)*protection;
++    result.steering_speed=steering_speed;
++    // Limits were applied during every sampled/validated rollout. Do not change
++    // the speed command here: that would invalidate its collision prediction.
++    active_path_=nullptr;
++    return result;
++  }
++  double adaptive_lookahead(const State& state,const std::vector<Waypoint>& path,
++                            double gain) const {
++    const double base=std::max(0.35,0.2+gain*std::max(0.0,state.speed));
++    if(path.size()<3) return base;
++    const double current_remaining=reference(state,path).remaining;
++    double remaining=0.0, curvature=0.0;
++    for(int i=static_cast<int>(path.size())-2;i>=1;--i) {
++      const double ax=path[i].x-path[i-1].x,ay=path[i].y-path[i-1].y;
++      const double bx=path[i+1].x-path[i].x,by=path[i+1].y-path[i].y;
++      const double a=std::hypot(ax,ay),b=std::hypot(bx,by);
++      const double chord=std::hypot(ax+bx,ay+by);
++      remaining+=b;
++      const double ahead=current_remaining-remaining;
++      // Only preview the upcoming local bend. Reject degenerate triangles;
++      // cap noisy curvature rather than allowing lookahead to collapse.
++      if(ahead>=-0.1 && ahead<=base+0.5 && a>=0.05 && b>=0.05 && chord>=0.05)
++        curvature=std::max(curvature,std::min(3.0,2.0*std::abs(ax*by-ay*bx)/(a*b*chord)));
++    }
++    return std::max(0.35,base/(1.0+0.6*curvature));
++  }
++ private:
++  double servo_gain(double speed,bool accelerating) const {
++    // The simulator recomputes its proportional speed servo every 10 ms.
++    // Invert the response over one controller hold interval, not its initial
++    // acceleration; otherwise braking is substantially weaker than predicted.
++    const double divisor=accelerating ? 20.0 : 5.0;
++    double residual=1.0,remaining=p_.dt;
++    bool first=true;
++    while(remaining>1e-9) {
++      const double dt=std::min(0.01,remaining);
++      const double scale=first && speed<=0.0 ? 2.0 : 10.0;
++      residual*=1.0-scale*9.51/divisor*dt;
++      first=false;remaining-=dt;
++    }
++    return (1.0-residual)/p_.dt;
++  }
++  Control limit_control(const State& state,Control u,const std::vector<Waypoint>& path,double near) const {
++    const auto ref=reference(state,path);
++    const double e=std::hypot(state.x-ref.x,state.y-ref.y);
++    const double heading=std::abs(wrap(state.yaw-ref.heading));
++    const double protection=1.0/(1.0+2.5*std::max(0.0,e-.15)+1.5*std::max(0.0,heading-.35));
++    const double next_steer=state.steer+std::clamp(u.steer-state.steer,-p_.steer_rate*p_.dt,p_.steer_rate*p_.dt);
++    const double angle=std::max(std::abs(state.steer),std::abs(next_steer));
++    const double v_steer=std::sqrt(p_.lateral_acceleration*p_.wheelbase/std::max(1e-4,std::abs(std::tan(angle))));
++    const double obstacle_cap=p_.clearance_speed_gain>0 ?
++      0.8+p_.clearance_speed_gain*std::max(0.0,near-p_.collision_radius) : p_.max_speed;
++    const double cap=std::min({p_.max_speed,std::max(0.0,ref.speed)*protection,v_steer,obstacle_cap});
++    const double gain=servo_gain(state.speed,cap>=state.speed);
++    u.acceleration=std::clamp(std::min(u.acceleration,(cap-state.speed)*gain),
++                              -std::min(p_.braking,state.speed*servo_gain(state.speed,false)),
++                              acceleration_limit(state,u.steer));
++    return u;
++  }
++  double straight_fraction(const State& state,double steer) const {
++    const double angle=std::max(std::abs(state.steer),std::abs(steer));
++    return std::clamp((0.14-angle)/0.10,0.0,1.0)*
++           std::clamp((0.10-std::abs(state.slip))/0.05,0.0,1.0);
++  }
++  double acceleration_limit(const State& state,double steer) const {
++    return p_.acceleration+straight_fraction(state,steer)*
++      std::max(0.0,p_.straight_acceleration-p_.acceleration);
++  }
++  static double wrap(double value) { return std::atan2(std::sin(value),std::cos(value)); }
++  Control tracking_seed(const State& state,const std::vector<Waypoint>& path,
++                        double lookahead_gain,double speed_cap) const {
++    const auto ref=reference(state,path);
++    const double lookahead=adaptive_lookahead(state,path,lookahead_gain);
++    // Arc distance from the nearest projection, with interpolation. This seed
++    // anticipates bends rather than using only the current segment's tangent.
++    double remaining=0.0;
++    Point target{path.back().x,path.back().y};
++    const double desired=std::max(0.0,ref.remaining-lookahead);
++    for(int i=static_cast<int>(path.size())-2;i>=0;--i) {
++      const double length=std::hypot(path[i+1].x-path[i].x,path[i+1].y-path[i].y);
++      if(remaining+length>=desired && length>1e-9) {
++        const double t=std::clamp((desired-remaining)/length,0.0,1.0);
++        target={path[i+1].x+t*(path[i].x-path[i+1].x),path[i+1].y+t*(path[i].y-path[i+1].y)};
++        break;
++      }
++      remaining+=length;
++    }
++    const double dx=target.x-state.x,dy=target.y-state.y;
++    const double lateral=-dx*std::sin(state.yaw)+dy*std::cos(state.yaw);
++    const double steering=std::atan2(2.0*p_.wheelbase*lateral,std::max(0.01,dx*dx+dy*dy));
++    const double target_speed=std::min({ref.speed,p_.max_speed,speed_cap,
++      std::sqrt(2*p_.braking*std::max(0.0,ref.remaining-0.2))});
++    const double gain=2.0+straight_fraction(state,steering)*(p_.straight_gain-2.0);
++    return {std::clamp(gain*(target_speed-state.speed),-p_.braking,acceleration_limit(state,steering)),
++      std::clamp(steering,-p_.max_steer,p_.max_steer)};
++  }
++  State step(State state, Control control) const {
++    control.acceleration=std::clamp(control.acceleration,-p_.braking,acceleration_limit(state,control.steer));
++    const double dt=p_.dt/2.0;
++    // F1TENTH single-track model. Implicit lateral integration remains stable
++    // near the 0.5 m/s kinematic/dynamic transition.
++    for (int substep=0;substep<2;++substep) {
++      state.steer+=std::clamp(control.steer-state.steer,-p_.steer_rate*dt,p_.steer_rate*dt);
++      const double previous_speed=state.speed;
++      state.speed=std::clamp(state.speed+control.acceleration*dt,0.0,p_.max_speed);
++      const double applied_acceleration=(state.speed-previous_speed)/dt;
++      if (state.speed<0.5) {
++        state.yaw_rate=state.speed*std::tan(state.steer)/p_.wheelbase;
++        state.slip=0.0;
++      } else {
++        constexpr double mu=1.0489, mass=3.47, inertia=0.04712;
++        constexpr double cf=4.718, cr=5.4562, height=0.074, gravity=9.81;
++        const double lr=p_.rear_length, lf=p_.wheelbase-lr, v=state.speed;
++        const double front=gravity*lr-applied_acceleration*height;
++        const double rear=gravity*lf+applied_acceleration*height;
++        const double a11=-mu*mass/(v*inertia*p_.wheelbase)*(lf*lf*cf*front+lr*lr*cr*rear);
++        const double a12=mu*mass/(inertia*p_.wheelbase)*(lr*cr*rear-lf*cf*front);
++        const double a21=mu/(v*v*p_.wheelbase)*(cr*rear*lr-cf*front*lf)-1.0;
++        const double a22=-mu/(v*p_.wheelbase)*(cr*rear+cf*front);
++        const double b1=mu*mass/(inertia*p_.wheelbase)*lf*cf*front*state.steer;
++        const double b2=mu/(v*p_.wheelbase)*cf*front*state.steer;
++        const double m11=1.0-dt*a11, m12=-dt*a12, m21=-dt*a21, m22=1.0-dt*a22;
++        const double r1=state.yaw_rate+dt*b1, r2=state.slip+dt*b2;
++        const double determinant=m11*m22-m12*m21;
++        state.yaw_rate=(m22*r1-m12*r2)/determinant;
++        state.slip=(-m21*r1+m11*r2)/determinant;
++      }
++      state.x+=state.speed*std::cos(state.yaw+state.slip)*dt;
++      state.y+=state.speed*std::sin(state.yaw+state.slip)*dt;
++      state.yaw=wrap(state.yaw+state.yaw_rate*dt);
++    }
++    return state;
++  }
++  double distance(const State& state,const std::vector<Point>& obstacles) const {
++    double nearest=100.0;
++    if (map_) {
++      for (double offset : {-0.29,-0.20,-0.11,-0.02,0.07,0.16,0.25,0.34,0.4351}) {
++        const double d=map_->distance(state.x+offset*std::cos(state.yaw),
++                                     state.y+offset*std::sin(state.yaw));
++        nearest=std::min(nearest,d*d);
++      }
++    }
++    for (const auto& point:obstacles) {
++      // Capsule covers the physical body and the simulator's forward TTC box.
++      // Half-width=0.1016 m; radius=0.14 m retains lateral clearance without
++      // treating the 0.2032 m wide vehicle as a 0.40 m wide disc chain.
++      const double dx=point.x-state.x,dy=point.y-state.y;
++      const double x=dx*std::cos(state.yaw)+dy*std::sin(state.yaw);
++      const double y=-dx*std::sin(state.yaw)+dy*std::cos(state.yaw);
++      const double longitudinal=x-std::clamp(x,-0.29,0.4351);
++      nearest=std::min(nearest,longitudinal*longitudinal+y*y);
++    }
++    return std::sqrt(nearest);
++  }
++  double stage_cost(const State& state,const std::vector<Waypoint>& path,
++                    const std::vector<Point>& obstacles) const {
++    const auto ref=reference(state,path);
++    const double speed=std::min({ref.speed,p_.max_speed,
++                                std::sqrt(2.0*p_.braking*std::max(0.0,ref.remaining-0.2))});
++    const double near=distance(state,obstacles);
++    const double lateral=state.speed*state.speed*std::abs(std::tan(state.steer))/p_.wheelbase;
++    return p_.path_weight*(std::pow(state.x-ref.x,2)+std::pow(state.y-ref.y,2))
++           +p_.heading_weight*std::pow(wrap(state.yaw-ref.heading),2)
++           +p_.speed_weight*std::pow(state.speed-speed,2)
++           +10.0*std::pow(std::max(0.0,lateral-p_.lateral_acceleration),2)
++           +50.0*std::pow(std::max(0.0,p_.clearance-near),2)
++           +(near<p_.collision_radius ? 10000.0 : 0.0);
++  }
++  Result rollout(State initial,const std::vector<Control>& controls,
++                 const std::vector<Waypoint>& path,const std::vector<Point>& obstacles) const {
++    Result result;
++    result.feasible=true;
++    State state=initial;
++    // If measurement/model error leaves us inside the conservative margin,
++    // permit only trajectories that preserve or increase current clearance.
++    const double initial_clearance=distance(initial,obstacles);
++    const double required_clearance=std::max(0.001,std::min(p_.collision_radius,initial_clearance));
++    double state_clearance=initial_clearance;
++    for (auto control:controls) {
++      control=limit_control(state,control,path,state_clearance);
++      state=step(state,control);
++      result.prediction.push_back(state);
++      result.cost+=stage_cost(state,path,obstacles);
++      state_clearance=distance(state,obstacles);
++      result.feasible=result.feasible && state_clearance+1e-6>=required_clearance;
++    }
++    result.feasible=result.feasible && (initial_clearance>=p_.collision_radius ||
++                                        distance(state,obstacles)>=p_.collision_radius);
++    // Invert F1TENTH's speed-command servo for the first optimized acceleration.
++    // pid(): kp=10*a_max/v_max accelerating, 10*a_max/abs(v_min) braking.
++    const double acceleration=(result.prediction.front().speed-initial.speed)/p_.dt;
++    const double gain=servo_gain(initial.speed,acceleration>0.0);
++    result.speed=std::clamp(initial.speed+acceleration/gain,0.0,p_.max_speed);
++    result.steer=result.prediction.front().steer;
++    return result;
++  }
++  Settings p_;
++  const std::vector<Waypoint>* active_path_{nullptr};
++  std::vector<double> remaining_cache_;
++  std::shared_ptr<const ClearanceGrid> map_;
++  std::vector<Control> nominal_;
++  bool initialized_{false};
++  std::mt19937 random_{2026};
++  std::normal_distribution<double> gaussian_{0.0,1.0};
++};
++}
+diff --git a/controller_cpp/include/clearance_grid.hpp b/controller_cpp/include/clearance_grid.hpp
+new file mode 100644
+index 0000000..ec5db09
+--- /dev/null
++++ b/controller_cpp/include/clearance_grid.hpp
+@@ -0,0 +1,44 @@
++#pragma once
++#include <algorithm>
++#include <cmath>
++#include <vector>
++
++namespace tracking {
++struct ClearanceGrid {
++  int width{0},height{0};
++  double resolution{0.0},origin_x{0.0},origin_y{0.0},origin_yaw{0.0};
++  std::vector<float> cells;
++  void compute() {
++    // Eight-neighbour chamfer distance in cells, then conservative metre conversion.
++    for (int y=0;y<height;++y)
++      for (int x=0;x<width;++x) {
++        auto& d=cells[y*width+x];
++        if (x>0) d=std::min(d,cells[y*width+x-1]+1);
++        if (y>0) {
++          d=std::min(d,cells[(y-1)*width+x]+1);
++          if (x>0) d=std::min(d,cells[(y-1)*width+x-1]+1.41421356f);
++          if (x+1<width) d=std::min(d,cells[(y-1)*width+x+1]+1.41421356f);
++        }
++      }
++    for (int y=height-1;y>=0;--y)
++      for (int x=width-1;x>=0;--x) {
++        auto& d=cells[y*width+x];
++        if (x+1<width) d=std::min(d,cells[y*width+x+1]+1);
++        if (y+1<height) {
++          d=std::min(d,cells[(y+1)*width+x]+1);
++          if (x>0) d=std::min(d,cells[(y+1)*width+x-1]+1.41421356f);
++          if (x+1<width) d=std::min(d,cells[(y+1)*width+x+1]+1.41421356f);
++        }
++      }
++    for (auto& d:cells) d=std::max(0.0,(0.92*d-1.41421356)*resolution);
++  }
++  double distance(double x,double y) const {
++    const double dx=x-origin_x,dy=y-origin_y;
++    const double co=std::cos(origin_yaw),si=std::sin(origin_yaw);
++    const int col=static_cast<int>(std::floor((co*dx+si*dy)/resolution));
++    const int row=static_cast<int>(std::floor((-si*dx+co*dy)/resolution));
++    if (col<0 || row<0 || col>=width || row>=height) return 0.0;
++    return cells[row*width+col];
++  }
++};
++}
+diff --git a/controller_cpp/src/mppi_controller_node.cpp b/controller_cpp/src/mppi_controller_node.cpp
+new file mode 100644
+index 0000000..3f3212f
+--- /dev/null
++++ b/controller_cpp/src/mppi_controller_node.cpp
+@@ -0,0 +1,244 @@
++#include "mppi_tracker.hpp"
++#include <chrono>
++#include <memory>
++#include <optional>
++#include <deque>
++#include <stdexcept>
++#include <filesystem>
++#include <png.h>
++#include <yaml-cpp/yaml.h>
++#include <rclcpp/rclcpp.hpp>
++#include <ackermann_msgs/msg/ackermann_drive_stamped.hpp>
++#include <geometry_msgs/msg/pose_stamped.hpp>
++#include <nav_msgs/msg/odometry.hpp>
++#include <sensor_msgs/msg/laser_scan.hpp>
++#include <f110_msgs/msg/wpnt_array.hpp>
++#include <visualization_msgs/msg/marker.hpp>
++
++using Clock=std::chrono::steady_clock;
++using namespace std::chrono_literals;
++
++class MppiController : public rclcpp::Node {
++ public:
++  MppiController() : Node("mppi_controller") {
++    settings_.samples=declare_parameter("samples",256);
++    settings_.horizon=declare_parameter("horizon",24);
++    settings_.dt=declare_parameter("dt",0.05);
++    settings_.max_speed=declare_parameter("max_speed",3.0);
++    settings_.replan_speed=declare_parameter("replan_speed",false);
++    settings_.acceleration=declare_parameter("max_acceleration",2.0);
++    settings_.braking=declare_parameter("max_braking",5.0);
++    settings_.lateral_acceleration=declare_parameter("max_lat_acc",3.0);
++    settings_.temperature=declare_parameter("temperature",0.5);
++    settings_.path_weight=declare_parameter("path_weight",30.0);
++    settings_.heading_weight=declare_parameter("heading_weight",3.0);
++    settings_.clearance_speed_gain=declare_parameter("clearance_speed_gain",0.0);
++    settings_.speed_weight=declare_parameter("speed_weight",1.0);
++    settings_.collision_radius=declare_parameter("collision_radius",0.14);
++    settings_.clearance=declare_parameter("clearance",0.30);
++    settings_.steer_rate=declare_parameter("steer_rate",1.5);
++    timeout_=declare_parameter("input_timeout",0.5);
++    const auto odom_topic=declare_parameter("odom_topic",std::string("/car_state/odom"));
++    pose_slip_=declare_parameter("estimate_slip_from_pose",false);
++
++    if (settings_.samples<2 || settings_.samples>2048 || settings_.horizon<2 ||
++        settings_.horizon>100 || !positive(settings_.dt) || settings_.dt>0.2 ||
++        !positive(settings_.max_speed) || !positive(settings_.temperature) ||
++        !positive(settings_.acceleration) || !positive(settings_.braking) ||
++        !positive(settings_.lateral_acceleration) || !positive(timeout_) ||
++        !positive(settings_.path_weight) || !positive(settings_.speed_weight) ||
++        !positive(settings_.heading_weight) || !std::isfinite(settings_.clearance_speed_gain) || settings_.clearance_speed_gain<0 ||
++        settings_.collision_radius<0.12 || !positive(settings_.collision_radius) || !positive(settings_.clearance) ||
++        settings_.clearance<settings_.collision_radius || !positive(settings_.steer_rate))
++      throw std::invalid_argument("Invalid MPPI controller parameters");
++    tracker_=std::make_unique<tracking::MppiTracker>(settings_);
++    const auto map_file=declare_parameter("map_yaml",std::string(""));
++    if (!map_file.empty()) load_map(map_file);
++    drive_=create_publisher<ackermann_msgs::msg::AckermannDriveStamped>("/drive",10);
++    prediction_=create_publisher<visualization_msgs::msg::Marker>("/mppi_controller/prediction",10);
++    path_sub_=create_subscription<f110_msgs::msg::WpntArray>("/local_waypoints",10,
++      [this](f110_msgs::msg::WpntArray::ConstSharedPtr message) {
++        path_.clear();
++        if (message->header.frame_id!="map") return;
++        for (const auto& w:message->wpnts) {
++          if (!std::isfinite(w.x_m)||!std::isfinite(w.y_m)||!std::isfinite(w.vx_mps)) {
++            path_.clear(); return;
++          }
++          if (!path_.empty() && std::hypot(w.x_m-path_.back().x,w.y_m-path_.back().y)<1e-6)
++            continue;
++          path_.push_back({w.x_m,w.y_m,std::max(0.0,w.vx_mps)});
++        }
++        path_time_=Clock::now();
++      });
++    pose_sub_=create_subscription<geometry_msgs::msg::PoseStamped>("/car_state/pose",10,
++      [this](geometry_msgs::msg::PoseStamped::ConstSharedPtr message) {
++        const auto& p=message->pose.position;
++        const auto& q=message->pose.orientation;
++        const double yaw=std::atan2(2*(q.w*q.z+q.x*q.y),1-2*(q.y*q.y+q.z*q.z));
++        if (message->header.frame_id!="map" || !std::isfinite(p.x) ||
++            !std::isfinite(p.y) || !std::isfinite(yaw)) { pose_.reset(); return; }
++        if (pose_ && std::hypot(p.x-pose_->x,p.y-pose_->y)>1.0) {
++          tracker_->reset(); last_steer_=0.0; obstacles_.clear(); scan_time_={};
++
++        }
++        if(pose_slip_ && pose_ && speed_>0.5) {
++          const double dx=p.x-pose_->x,dy=p.y-pose_->y,d=std::hypot(dx,dy);
++          if(d>0.005 && d<0.5) {
++            const double dyaw=std::atan2(std::sin(yaw-yaw_),std::cos(yaw-yaw_));
++            const double delta=std::atan2(dy,dx)-(yaw_+0.5*dyaw);
++            const double beta=std::atan2(std::sin(delta),std::cos(delta));
++            if(std::abs(beta)<0.4) slip_=0.5*slip_+0.5*beta;
++          }
++        }
++        pose_=tracking::Point{p.x,p.y}; yaw_=yaw; pose_time_=Clock::now();
++      });
++    odom_sub_=create_subscription<nav_msgs::msg::Odometry>(odom_topic,10,
++      [this](nav_msgs::msg::Odometry::ConstSharedPtr message) {
++        speed_=message->twist.twist.linear.x;
++        yaw_rate_=message->twist.twist.angular.z;
++        if(!pose_slip_) slip_=std::atan2(message->twist.twist.linear.y,std::max(0.1,speed_));
++        else if(speed_<0.5) slip_=0.0;
++        odom_time_=Clock::now();
++      });
++    scan_sub_=create_subscription<sensor_msgs::msg::LaserScan>("/scan",rclcpp::SensorDataQoS(),
++      [this](sensor_msgs::msg::LaserScan::ConstSharedPtr message) {
++        if (!pose_ || !std::isfinite(message->angle_increment) || message->ranges.empty()) return;
++        obstacles_.clear();
++        // Use the closest beam in each block so narrow obstacles remain represented.
++        size_t valid=0;
++        for (size_t start=0;start<message->ranges.size();start+=8) {
++          float nearest=message->range_max;
++          size_t index=start;
++          bool hit=false;
++          for (size_t i=start;i<std::min(start+8,message->ranges.size());++i) {
++            const float value=message->ranges[i];
++            if (std::isinf(value) && value>0) { ++valid; continue; }
++            if (!std::isfinite(value) || value<message->range_min) continue;
++            ++valid;
++            if (value<nearest) { nearest=value; index=i; hit=true; }
++          }
++          if (!hit || nearest>8.0) continue;
++          const double angle=yaw_+message->angle_min+index*message->angle_increment;
++          obstacles_.push_back({pose_->x+0.27*std::cos(yaw_)+nearest*std::cos(angle),
++                                pose_->y+0.27*std::sin(yaw_)+nearest*std::sin(angle)});
++        }
++        if (valid>message->ranges.size()/2) {
++          scan_time_=Clock::now();
++
++        }
++        else scan_time_={};
++      });
++    timer_=create_wall_timer(std::chrono::duration<double>(settings_.dt),[this]{tick();});
++    RCLCPP_INFO(get_logger(),"MPPI tracking controller active, samples=%d horizon=%d",
++                settings_.samples,settings_.horizon);
++  }
++ private:
++  void load_map(const std::string& filename) {
++    const auto yaml=YAML::LoadFile(filename);
++    auto grid=std::make_shared<tracking::ClearanceGrid>();
++    grid->resolution=yaml["resolution"].as<double>();
++    grid->origin_x=yaml["origin"][0].as<double>();
++    grid->origin_y=yaml["origin"][1].as<double>();
++    grid->origin_yaw=yaml["origin"][2].as<double>();
++    if (!positive(grid->resolution) || !std::isfinite(grid->origin_x) ||
++        !std::isfinite(grid->origin_y) || !std::isfinite(grid->origin_yaw))
++      throw std::invalid_argument("Invalid map resolution or origin");
++    const auto image_file=std::filesystem::path(filename).parent_path()/yaml["image"].as<std::string>();
++    png_image image{};
++    image.version=PNG_IMAGE_VERSION;
++    if (!png_image_begin_read_from_file(&image,image_file.c_str()))
++      throw std::runtime_error("Cannot read map PNG");
++    image.format=PNG_FORMAT_GRAY;
++    std::vector<unsigned char> pixels(PNG_IMAGE_SIZE(image));
++    if (!png_image_finish_read(&image,nullptr,pixels.data(),0,nullptr)) {
++      const std::string error=image.message;
++      png_image_free(&image);
++      throw std::runtime_error(error);
++    }
++    grid->width=image.width; grid->height=image.height;
++    png_image_free(&image);
++    grid->cells.resize(pixels.size());
++    const bool negate=yaml["negate"].as<int>(0)!=0;
++    const double free_threshold=yaml["free_thresh"].as<double>(0.196);
++    if (!(free_threshold>0.0 && free_threshold<1.0))
++      throw std::invalid_argument("Invalid map free threshold");
++    for (int y=0;y<grid->height;++y)
++      for (int x=0;x<grid->width;++x) {
++        const double grey=pixels[(grid->height-1-y)*grid->width+x]/255.0;
++        const double occupancy=negate ? grey : 1.0-grey;
++        const bool boundary=x==0 || y==0 || x==grid->width-1 || y==grid->height-1;
++        grid->cells[y*grid->width+x]=(boundary || occupancy>=free_threshold) ? 0.0f : 1e6f;
++      }
++    grid->compute();
++    tracker_->set_map(grid);
++    RCLCPP_INFO(get_logger(),"Static map clearance loaded: %s",filename.c_str());
++  }
++  static bool positive(double value) { return std::isfinite(value) && value>0; }
++  bool fresh(Clock::time_point stamp, Clock::time_point current) const {
++    return stamp!=Clock::time_point{} && std::chrono::duration<double>(current-stamp).count()<timeout_;
++  }
++  void publish(double speed,double steer) {
++    ackermann_msgs::msg::AckermannDriveStamped message;
++    message.header.stamp=now(); message.header.frame_id="base_link";
++    // Competition rule: never send a reverse command, including failure paths.
++    message.drive.speed=std::isfinite(speed) ? std::max(0.0,speed) : 0.0; message.drive.steering_angle=steer;
++    drive_->publish(message);
++    last_steer_=steer;
++  }
++  void tick() {
++    const auto start=Clock::now();
++    if (!pose_ || path_.size()<2 || !std::isfinite(speed_) ||
++        !std::isfinite(yaw_rate_) || !std::isfinite(slip_) ||
++        !fresh(path_time_,start)||!fresh(pose_time_,start)||
++        !fresh(odom_time_,start)||!fresh(scan_time_,start)) {
++      tracker_->reset();
++
++      publish(0.0,last_steer_);
++      RCLCPP_WARN_THROTTLE(get_logger(),*get_clock(),2000,"Waiting for fresh map path, pose, odometry and scan");
++      return;
++    }
++    const tracking::State state{pose_->x,pose_->y,yaw_,std::max(0.0,speed_),last_steer_,yaw_rate_,slip_};
++    auto result=tracker_->solve(state,path_,obstacles_);
++    const double milliseconds=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
++    const bool valid=result.feasible && milliseconds<timeout_*1000 &&
++                     std::isfinite(result.speed) && std::isfinite(result.steer);
++    publish(valid ? result.speed : 0.0,valid ? result.steer : last_steer_);
++    visualization_msgs::msg::Marker marker;
++    marker.header.stamp=now(); marker.header.frame_id="map";
++    marker.ns="mppi_prediction"; marker.id=0; marker.type=marker.LINE_STRIP;
++    marker.action=marker.ADD; marker.pose.orientation.w=1.0;
++    marker.scale.x=0.04; marker.color.g=1.0; marker.color.a=1.0;
++    for (const auto& state:result.prediction) {
++      geometry_msgs::msg::Point point;
++      point.x=state.x; point.y=state.y; point.z=0.2;
++      marker.points.push_back(point);
++    }
++    prediction_->publish(marker);
++    RCLCPP_INFO_THROTTLE(get_logger(),*get_clock(),1000,
++      "[MPPI_CONTROL] actual=%.3f command=%.3f steer=%.3f compute_ms=%.2f feasible=%d safe_samples=%d clearance=%.3f",
++      speed_,valid ? result.speed : 0.0,last_steer_,milliseconds,valid,result.feasible_samples,result.clearance);
++  }
++  tracking::Settings settings_;
++  std::unique_ptr<tracking::MppiTracker> tracker_;
++  double timeout_{0.5},speed_{0.0},yaw_{0.0},last_steer_{0.0};
++  double yaw_rate_{0.0},slip_{0.0};
++  bool pose_slip_{false};
++  std::optional<tracking::Point> pose_;
++  std::vector<tracking::Waypoint> path_;
++  std::vector<tracking::Point> obstacles_;
++  Clock::time_point path_time_{},pose_time_{},odom_time_{},scan_time_{};
++  rclcpp::Publisher<ackermann_msgs::msg::AckermannDriveStamped>::SharedPtr drive_;
++  rclcpp::Publisher<visualization_msgs::msg::Marker>::SharedPtr prediction_;
++  rclcpp::Subscription<f110_msgs::msg::WpntArray>::SharedPtr path_sub_;
++  rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr pose_sub_;
++  rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
++  rclcpp::Subscription<sensor_msgs::msg::LaserScan>::SharedPtr scan_sub_;
++  rclcpp::TimerBase::SharedPtr timer_;
++};
++
++int main(int argc,char** argv) {
++  rclcpp::init(argc,argv);
++  rclcpp::spin(std::make_shared<MppiController>());
++  rclcpp::shutdown();
++  return 0;
++}
+diff --git a/controller_cpp/launch/mppi_controller_launch.xml b/controller_cpp/launch/mppi_controller_launch.xml
+new file mode 100644
+index 0000000..cc4bbdf
+--- /dev/null
++++ b/controller_cpp/launch/mppi_controller_launch.xml
+@@ -0,0 +1,19 @@
++<launch>
++  <arg name="max_speed" default="6.0"/>
++  <arg name="map_name" default="berlin"/>
++  <node pkg="controller_cpp" exec="mppi_controller_node" name="mppi_controller" output="screen">
++    <param name="max_speed" value="$(var max_speed)"/>
++    <param name="max_lat_acc" value="6.0"/>
++    <param name="replan_speed" value="true"/>
++    <param name="max_acceleration" value="4.0"/>
++    <param name="max_braking" value="4.0"/>
++    <param name="samples" value="256"/>
++    <param name="clearance_speed_gain" value="0.0"/>
++    <param name="path_weight" value="30.0"/>
++    <param name="heading_weight" value="3.0"/>
++    <param name="odom_topic" value="/car_state/odom_GT"/>
++    <param name="estimate_slip_from_pose" value="true"/>
++    <param name="horizon" value="40"/>
++    <param name="map_yaml" value="$(find-pkg-prefix stack_master)/../../stack_master/maps/$(var map_name)/$(var map_name).yaml"/>
++  </node>
++</launch>

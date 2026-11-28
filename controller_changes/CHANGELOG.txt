@@ -1,0 +1,1069 @@
+MPPI 컨트롤러 변경 및 검증 기록
+작업 기간 2026-11-26 ~ 2026-11-27
+작업 브랜치 controller_mppi_berlin
+
+1. 요청과 변경 범위
+GitHub Base MPPI가 생성하는 경로와 점별 속도를 그대로 받아,
+차량의 조향과 가속을 MPPI로 결정하는 별도 C++ 컨트롤러를 추가했다.
+플래너 소스와 설정은 작업 시작 시점의 SHA-256과 종료 시점의 값을 대조한다.
+Berlin 지도 선택 설정은 이 컨트롤러 작업에 앞서 변경되어 있었다.
+
+2. 수정 파일
+race_stack/controller_cpp/include/mppi_tracker.hpp
+  예측 모델, 제어 후보 샘플링, 비용, 지수 가중치 갱신, 제약 검사.
+race_stack/controller_cpp/include/clearance_grid.hpp
+  정적 지도에서 벽까지의 거리장 생성과 좌표 조회.
+race_stack/controller_cpp/src/mppi_controller_node.cpp
+  ROS 입력, 최신 데이터 확인, /drive 출력, 예측 궤적 표시, 지도 로딩.
+race_stack/controller_cpp/launch/mppi_controller_launch.xml
+  map_name과 max_speed를 지정하는 실행 진입점.
+race_stack/controller_cpp/CMakeLists.txt
+  mppi_controller_node 빌드 대상과 PNG 연결 추가.
+race_stack/controller_cpp/package.xml
+  PNG 라이브러리 의존성 추가.
+patches/controller_mppi.patch
+  별도 Git 저장소인 race_stack에 적용할 컨트롤러 변경분.
+
+3. 기존 PP와의 관계
+PP 소스와 실행 진입점은 기존 버전으로 보관했다.
+새 실행에서는 MPPI 컨트롤러가 /drive를 발행한다.
+플래너는 기존 ros_node.py --cpp-pp 옵션으로 /local_waypoints를 발행한다.
+이 옵션 이름에 pp가 포함되어 있어도 새 실행에서는 C++ MPPI가 제어한다.
+새 컨트롤러는 state_machine의 파라미터를 요청하지 않는다.
+
+4. 입력과 출력
+입력 /local_waypoints, /car_state/pose, /car_state/odom, /scan
+지도 입력 launch의 map_name으로 선택한 YAML 및 PNG
+출력 /drive, /mppi_controller/prediction
+경로와 위치는 map 좌표계, 라이다는 전방 0.27 m 위치라는 현재 시뮬레이터
+구성을 사용한다. 실제 차량에 사용하려면 센서 외부 파라미터를 재검증해야 한다.
+입력이 없거나 0.5초 이상 갱신되지 않으면 속도 0을 명령한다.
+수신 시간은 steady_clock으로 측정한다.
+
+5. 계산 방법
+제어 입력 u_t = (a_t, delta_t)
+  a_t는 가속도(m/s^2), delta_t는 조향각(rad).
+차량 상태는 위치 x,y(m), 방향 psi(rad), 속도 v(m/s),
+요레이트 r(rad/s), 슬립각 beta(rad)로 구성한다.
+
+각 주기에 256개 제어 시퀀스를 샘플링한다.
+예측 단계는 24개, 단계 간격은 0.05초이므로 예측 시간은 1.2초다.
+J_k는 k번째 시퀀스의 경로·헤딩·속도 오차, 급조향, 횡가속도,
+장애물 접근 비용과 샘플링 분포의 보정항을 누적한 값이다.
+
+w_k = exp(-(J_k - min(J))/lambda) / sum_j exp(-(J_j - min(J))/lambda)
+u_t_new = sum_k w_k * u_(k,t)
+
+lambda=0.5는 낮은 비용 후보에 가중치를 집중시키는 온도다.
+min(J)를 빼는 것은 지수함수의 수치 안정성을 높이기 위해서다.
+첫 제어 명령만 실행하고 다음 주기에 현재 상태에서 다시 계산한다.
+직전 제어 시퀀스는 한 단계 이동시켜 초기값에 활용한다.
+v8부터 시간 상관계수 0.8의 AR(1) 잡음을 사용하고, 같은 공분산의
+가우시안 분포에 맞도록 백색화한 평균 이동 보정항을 비용에 적용한다.
+액추에이터 제한으로 후보를 투영하므로 이 구현은 제약을 포함한 실용적
+MPPI 근사이며, 원 논문의 수학적 보장을 그대로 주장하지 않는다.
+
+6. 차량 모델과 한계
+시뮬레이터 dynamic_models.py의 단일 트랙 모델과 sim_params.yaml을 참조했다.
+휠베이스 0.3302 m, 앞축 거리 0.15875 m, 뒷축 거리 0.17145 m.
+저속에서는 운동학 모델, 그 이상에서는 요레이트와 슬립각의 동적 모델을 쓴다.
+횡방향 상태는 수치 발산을 줄이기 위해 암시적으로 적분한다.
+조향각 상한 0.4189 rad, 명령 조향 변화율 1.5 rad/s.
+가속 4.0 m/s^2, 감속 5.0 m/s^2, 현재 최고속도 기본값 3.0 m/s.
+횡가속도 6.0 m/s^2 초과는 비용으로 억제하며 하드 제한으로 보장하지 않는다.
+조향 상태는 명령 기반 추정값이다. 실제 조향 센서 피드백은 사용하지 않는다.
+최적 가속도는 시뮬레이터의 속도 서보 게인을 역산해 /drive.speed로 변환한다.
+이 서보 변환은 현재 시뮬레이터 파라미터에 맞춘 것이다.
+
+7. 버전별 문제와 수정
+v1
+  운동학 모델과 독립 가우시안 샘플링으로 초기 구현. 벽 충돌.
+v2
+  예측 가속도와 실제 속도 서보 응답의 차이를 발견해 명령 변환 보정.
+  벽 충돌이 계속되어 코너 예측을 추가 조사.
+v3
+  동적 단일 트랙 모델과 실제 요레이트·슬립 입력 반영. 벽 충돌.
+v4
+  속도 상한 3.0 m/s, 충돌 반경 0.30 m, 여유 거리 0.50 m.
+  충돌 없이 정체하여 160초 제한에 도달.
+v5
+  충돌 반경 0.20 m와 여유 거리 0.50 m를 구분. 벽 충돌.
+  scorer가 한 랩을 기록했지만 이후 충돌했고, 첫 랩 제외 평균은 산출 불가.
+v6
+  정적 지도 거리장 추가. 벽 충돌이 남아 시뮬레이터 충돌 판정 분석.
+v7
+  시뮬레이터 TTC 판정이 라이다 원점에서 휠베이스/2 범위까지 검사함을 확인.
+  앞쪽 유효 충돌 범위는 0.27 + 0.3302/2 = 0.4351 m.
+  기존 두 원 모델의 앞쪽 끝 0.32 m가 이 범위를 충분히 덮지 못했다.
+  차량 중심 기준 -0.12, 0.12, 0.32 m에 반경 0.20 m 원을 배치해 보완.
+  충돌 없이 정체하여 160초 제한에 도달.
+v8
+  연속 조향 후보를 얻기 위해 AR(1) 잡음과 대응하는 중요도 보정 적용.
+  충돌 없이 정체하여 160초 제한에 도달.
+v9
+  현재 위치가 보수적 여유 안쪽이면 현재 간격을 유지하거나 늘리는 궤적을 허용.
+  허용 최소 간격은 max(0.15, min(0.20, 현재 간격)) m.
+  이 복구 규칙도 모델 기반이며 실제 충돌 방지의 보장은 아니다.
+  최종 결과는 experiment_results.csv 및 아래 자동 생성 요약을 참조.
+
+8. 검증 조건과 해석
+Berlin, GT 위치추정, seed=2026, num_obstacles=9.
+배치 공간 제한으로 실제 첫 구간의 생성 장애물은 8개였다.
+동일한 Base MPPI와 기준 경로를 사용했다.
+출발점은 global_traj_wpnts_iqp의 첫 점이다.
+시험당 목표 3랩, 제한 160초, 충돌 발생 시 조기 종료.
+첫 랩을 제외한 온전한 무충돌 랩만 평균 랩타임에 사용한다.
+reference_path_rmse_m는 고정 레이싱라인과의 거리다.
+장애물 회피 경로와의 추종 오차를 직접 나타내지는 않는다.
+각 설정은 한 번씩 평가했으므로 반복 재현성 검증은 추가로 필요하다.
+
+9. 회귀 검사
+test_mppi_tracker.cpp
+  직선 명령, 좌우 조향 방향, 액추에이터 한계, 장애물 거부,
+  라이다 기준 앞쪽 TTC 범위, 거리장, 빈 경로 검사.
+test_mppi_ros.py
+  미수신 정지, 정상 입력 주행, 경로 수신 중단 정지,
+  입력 복구 후 재출발, NaN 경로 거부 검사.
+실제 ROS 진입점과 새 executable을 사용했다.
+
+10. 자료와 재현 정보
+experiment_results.csv에는 모든 비교 결과가 있다.
+results/<버전>/에는 요약 JSON, 제어 로그, 위치·속도·조향 CSV, scorer 기록이 있다.
+planner_before.json과 planner_verified.json은 플래너 불변성 확인 자료다.
+FINAL_SOURCE_SHA256.json은 최종 컨트롤러 소스의 해시다.
+과거 시험 도구가 MPPI 실행에서도 기존 PP executable의 해시를 기록한 문제가 있었다.
+해당 항목은 legacy_pp_binary_sha256으로 구분했고 과거 MPPI 바이너리의 해시를
+확인한 것처럼 표시하지 않았다. 결과 측정값과 당시 소스 스냅샷은 별도로 보존한다.
+
+11. 참고 자료
+Williams, Aldrich, Theodorou.
+Model Predictive Path Integral Control using Covariance Variable Importance Sampling.
+https://arxiv.org/abs/1509.01149
+샘플링, 지수 비용 가중치, receding horizon 갱신의 접근을 참고했다.
+
+차량 동역학 및 충돌 기준은 현재 저장소의 아래 구현을 참고했다.
+race_stack/base_system/f110_simulator/f1tenth_gym/gym/f110_gym/envs/dynamic_models.py
+race_stack/base_system/f110_simulator/f1tenth_gym/gym/f110_gym/envs/base_classes.py
+
+12. 환경 관련 사항
+이전 WSL 시계 역행 진단에서 systemd-timesyncd를 일시 중지한 상태다.
+ROS 통신과 시뮬레이터 상태를 확인한 뒤 환경 차이도 별도로 관리해야 한다.
+
+13. 자동 생성 실험 결과
+pp_berlin_v1 | collision | scorer 랩 0 | 충돌 1 | 첫 랩 제외 평균 None
+mppi_berlin_v1 | collision | scorer 랩 0 | 충돌 1 | 첫 랩 제외 평균 None
+mppi_berlin_v2 | collision | scorer 랩 0 | 충돌 1 | 첫 랩 제외 평균 None
+mppi_berlin_v3 | collision | scorer 랩 0 | 충돌 1 | 첫 랩 제외 평균 None
+mppi_berlin_v4 | timeout | scorer 랩 0 | 충돌 0 | 첫 랩 제외 평균 None
+mppi_berlin_v5 | collision | scorer 랩 1 | 충돌 1 | 첫 랩 제외 평균 None
+mppi_berlin_v6 | collision | scorer 랩 0 | 충돌 1 | 첫 랩 제외 평균 None
+mppi_berlin_v7 | timeout | scorer 랩 0 | 충돌 0 | 첫 랩 제외 평균 None
+mppi_berlin_v8 | timeout | scorer 랩 0 | 충돌 0 | 첫 랩 제외 평균 None
+mppi_berlin_v9 | timeout | scorer 랩 0 | 충돌 0 | 첫 랩 제외 평균 None
+
+최종 상태
+플래너 파일 해시 일치 확인. MPPI 컨트롤러 빌드와 기본·ROS 회귀 검사 통과.
+최종 후보는 충돌 없이 정체하여 완주하지 못했다. 랩타임 개선은 입증되지 않았다.
+기본 주행을 대체하는 검증 완료 버전으로 취급하지 않는다.
+다음 조사 대상은 정체 위치에서 경로 진행 방향, 최소 차체 여유, 제어 후보의 실행 가능성이다.
+
+[2026-11-27 정차 원인 조사 / mppi_berlin_v10]
+플래너 4개 파일 해시가 이전 기록 및 실행 컨테이너와 일치. Git 기준 변경은 Berlin 지도 선택 설정만 있음.
+문제: 안전하지 않은 저비용 샘플을 가중 평균과 fallback에 포함함. 수정: 각 샘플의 전체 예측 구간 안전성 검사 후 feasible 샘플만 가중, best feasible 선택. 감속/조향 후보 추가. 로그에 safe_samples와 clearance 추가.
+결과: 충돌은 없지만 벽 앞에서 정차 반복. 정차 입력 x=-0.28035 y=-2.69936 yaw=1.68833, 보수적 map clearance=0.20103m. 최대 좌조향 전진 후보도 안전거리 위반. 해결 완료 아님.
+{"label": "mppi_berlin_v10", "status": "timeout", "odom_messages": 16344, "drive_messages": 3183, "lap_times": [], "collisions": {"obstacle": 0, "wall": 0, "total": 0}, "mean_lap": null, "best_lap": null, "std_lap": null, "recorded_samples": 7848, "moving_path_rmse": 0.587537223908457, "moving_path_max": 1.6140016533245325}
+
+[2026-11-27 정차 원인 조사 / native_berlin_v1]
+플래너 4개 파일 해시가 이전 기록 및 실행 컨테이너와 일치. Git 기준 변경은 Berlin 지도 선택 설정만 있음.
+플래너를 편집하지 않고 --cpp-pp 없이 원본 Python PP로 동일 Berlin/GT/seed2026/장애물9 요청 조건 비교. 원본 조합도 벽 충돌: 완주 실패가 새 컨트롤러만의 문제라고 단정할 수 없음. 팀원 환경과 동일하다는 증거는 없음.
+{"label": "native_berlin_v1", "status": "collision", "odom_messages": 948, "drive_messages": 81, "lap_times": [], "collisions": {"obstacle": 0, "wall": 1, "total": 1}, "mean_lap": null, "best_lap": null, "std_lap": null, "recorded_samples": 294, "moving_path_rmse": 0.8263386881808513, "moving_path_max": 1.2775759910843416}
+
+[2026-11-27 정차 원인 조사 / mppi_berlin_v11]
+플래너 4개 파일 해시가 이전 기록 및 실행 컨테이너와 일치. Git 기준 변경은 Berlin 지도 선택 설정만 있음.
+코너 선행 조향을 위해 경로 접선 seed를 보간 PP seed로 변경하고 lookahead/속도별 폐루프 예측 후보를 추가. 최종 제어 선택은 MPPI 안전 샘플 평가. launch 기본 max_speed=2.0m/s. 플래너 수정 없음.
+{"label": "mppi_berlin_v11", "status": "timeout", "odom_messages": 16344, "drive_messages": 3181, "lap_times": [], "collisions": {"obstacle": 0, "wall": 0, "total": 0}, "mean_lap": null, "best_lap": null, "std_lap": null, "recorded_samples": 7658, "moving_path_rmse": 1.1155905249083473, "moving_path_max": 1.7488461364846897}
+
+[2026-11-27 정차 원인 조사 / mppi_berlin_v12]
+플래너 4개 파일 해시가 이전 기록 및 실행 컨테이너와 일치. Git 기준 변경은 Berlin 지도 선택 설정만 있음.
+코너 선행 조향을 위해 경로 접선 seed를 보간 PP seed로 변경하고 lookahead/속도별 폐루프 예측 후보를 추가. 최종 제어 선택은 MPPI 안전 샘플 평가. launch 기본 max_speed=2.0m/s. 플래너 수정 없음.
+안전 후보가 있어도 soft clearance 비용으로 정지를 선호하는 문제에 대해 경로 진행 거리 보상 15*(시작 잔여거리-예측 잔여거리)를 비용에서 차감.
+{"label": "mppi_berlin_v12", "status": "stalled", "odom_messages": 3180, "drive_messages": 548, "lap_times": [], "collisions": {"obstacle": 0, "wall": 0, "total": 0}, "mean_lap": null, "best_lap": null, "std_lap": null, "recorded_samples": 1408, "moving_path_rmse": 0.6059198643092857, "moving_path_max": 1.5687723026059412}
+
+[2026-11-27 정차 원인 조사 / mppi_berlin_v13]
+플래너 4개 파일 해시가 이전 기록 및 실행 컨테이너와 일치. Git 기준 변경은 Berlin 지도 선택 설정만 있음.
+코너 선행 조향을 위해 경로 접선 seed를 보간 PP seed로 변경하고 lookahead/속도별 폐루프 예측 후보를 추가. 최종 제어 선택은 MPPI 안전 샘플 평가. launch 기본 max_speed=2.0m/s. 플래너 수정 없음.
+안전 후보가 있어도 soft clearance 비용으로 정지를 선호하는 문제에 대해 경로 진행 거리 보상 15*(시작 잔여거리-예측 잔여거리)를 비용에서 차감.
+1.2초 horizon24에서 3초 horizon60으로 연장, PP 후보 lookahead gain을 0.25/0.6/1.0으로 확장하여 급코너 출구까지 미리 평가.
+{"label": "mppi_berlin_v13", "status": "stalled", "odom_messages": 3253, "drive_messages": 556, "lap_times": [], "collisions": {"obstacle": 0, "wall": 0, "total": 0}, "mean_lap": null, "best_lap": null, "std_lap": null, "recorded_samples": 1444, "moving_path_rmse": 0.6072581588147798, "moving_path_max": 1.529635827762364}
+
+[2026-11-27 정차 원인 조사 / mppi_berlin_v14]
+플래너 4개 파일 해시가 이전 기록 및 실행 컨테이너와 일치. Git 기준 변경은 Berlin 지도 선택 설정만 있음.
+코너 선행 조향을 위해 경로 접선 seed를 보간 PP seed로 변경하고 lookahead/속도별 폐루프 예측 후보를 추가. 최종 제어 선택은 MPPI 안전 샘플 평가. launch 기본 max_speed=2.0m/s. 플래너 수정 없음.
+v13의 진행 보상/3초 horizon을 유지. 1초 이상 정차 시 안전한 후진 후보를 검사하는 복구 상태 추가. -0.25m/s, 약0.40m 또는3초 제한, 같은 지역 최대2회. 지도 및 최근4초(0.2초 간격)의 LiDAR 관측으로 후방 검사. 입력 이상 시 즉시 정지. 2m 벗어나면 복구 횟수 초기화. launch에서 allow_recovery=true, 노드 자체 기본값 false.
+검사: 지도 없을 때 및 후방 벽이 있을 때 recover 거부, 통로가 있을 때만 음의 속도. 기존 입력 stale/NaN 정지 검사 통과. 동적 장애물 환경의 일반적 안전성은 이 실험에서 검증하지 않음.
+{"label": "mppi_berlin_v14", "status": "stalled", "odom_messages": 11546, "drive_messages": 2219, "lap_times": [], "collisions": {"obstacle": 0, "wall": 0, "total": 0}, "mean_lap": null, "best_lap": null, "std_lap": null, "recorded_samples": 5483, "moving_path_rmse": 0.8043534461305861, "moving_path_max": 2.5187406117200912, "path_rmse": 1.0877037822150806, "path_p95": 1.5358032793380096, "path_max": 1.602735430980641, "heading_rmse_deg": 45.48257706994155, "steer_total_variation_per_sec": 0.5253243955269503, "mean_speed": 0.7743971689727104}
+
+[2026-11-27 정차 원인 조사 / mppi_berlin_v15]
+플래너 4개 파일 해시가 이전 기록 및 실행 컨테이너와 일치. Git 기준 변경은 Berlin 지도 선택 설정만 있음.
+코너 선행 조향을 위해 경로 접선 seed를 보간 PP seed로 변경하고 lookahead/속도별 폐루프 예측 후보를 추가. 최종 제어 선택은 MPPI 안전 샘플 평가. launch 기본 max_speed=2.0m/s. 플래너 수정 없음.
+v13의 진행 보상/3초 horizon을 유지. 1초 이상 정차 시 안전한 후진 후보를 검사하는 복구 상태 추가. -0.25m/s, 약0.40m 또는3초 제한, 같은 지역 최대2회. 지도 및 최근4초(0.2초 간격)의 LiDAR 관측으로 후방 검사. 입력 이상 시 즉시 정지. 2m 벗어나면 복구 횟수 초기화. launch에서 allow_recovery=true, 노드 자체 기본값 false.
+검사: 지도 없을 때 및 후방 벽이 있을 때 recover 거부, 통로가 있을 때만 음의 속도. 기존 입력 stale/NaN 정지 검사 통과. 동적 장애물 환경의 일반적 안전성은 이 실험에서 검증하지 않음.
+복구 방향을 첫 구간 접선 대신 경로 누적거리1.5m 앞 보간 목표점 방향으로 변경. 코너 출구 쪽 자세 회복 유도.
+{"label": "mppi_berlin_v15", "status": "stalled", "odom_messages": 4119, "drive_messages": 738, "lap_times": [], "collisions": {"obstacle": 0, "wall": 0, "total": 0}, "mean_lap": null, "best_lap": null, "std_lap": null, "recorded_samples": 1862, "moving_path_rmse": 0.6412877912583214, "moving_path_max": 1.57976425420209}
+
+[2026-11-27 정차 원인 조사 / mppi_berlin_v16]
+플래너 4개 파일 해시가 이전 기록 및 실행 컨테이너와 일치. Git 기준 변경은 Berlin 지도 선택 설정만 있음.
+코너 선행 조향을 위해 경로 접선 seed를 보간 PP seed로 변경하고 lookahead/속도별 폐루프 예측 후보를 추가. 최종 제어 선택은 MPPI 안전 샘플 평가. launch 기본 max_speed=2.0m/s. 플래너 수정 없음.
+v13의 진행 보상/3초 horizon을 유지. 1초 이상 정차 시 안전한 후진 후보를 검사하는 복구 상태 추가. -0.25m/s, 약0.40m 또는3초 제한, 같은 지역 최대2회. 지도 및 최근4초(0.2초 간격)의 LiDAR 관측으로 후방 검사. 입력 이상 시 즉시 정지. 2m 벗어나면 복구 횟수 초기화. launch에서 allow_recovery=true, 노드 자체 기본값 false.
+검사: 지도 없을 때 및 후방 벽이 있을 때 recover 거부, 통로가 있을 때만 음의 속도. 기존 입력 stale/NaN 정지 검사 통과. 동적 장애물 환경의 일반적 안전성은 이 실험에서 검증하지 않음.
+복구 방향을 첫 구간 접선 대신 경로 누적거리1.5m 앞 보간 목표점 방향으로 변경. 코너 출구 쪽 자세 회복 유도.
+예측 속도 상한/하한에서 적용되지 않은 가속도를 하중이동 계산에 사용하던 오류 수정. (clamped_v - old_v)/dt를 사용.
+{"label": "mppi_berlin_v16", "status": "stalled", "odom_messages": 6894, "drive_messages": 1298, "lap_times": [], "collisions": {"obstacle": 0, "wall": 0, "total": 0}, "mean_lap": null, "best_lap": null, "std_lap": null, "recorded_samples": 3237, "moving_path_rmse": 0.46951147305611174, "moving_path_max": 1.5772184798956428, "path_rmse": 1.1091339541394185, "path_p95": 1.5569182046761363, "path_max": 1.605677218978824, "heading_rmse_deg": 43.61518599665037, "steer_total_variation_per_sec": 0.4978808318016861, "mean_speed": 0.7853871144606093}
+
+[2026-11-27 정차 원인 조사 / mppi_berlin_v17]
+플래너 4개 파일 해시가 이전 기록 및 실행 컨테이너와 일치. Git 기준 변경은 Berlin 지도 선택 설정만 있음.
+코너 선행 조향을 위해 경로 접선 seed를 보간 PP seed로 변경하고 lookahead/속도별 폐루프 예측 후보를 추가. 최종 제어 선택은 MPPI 안전 샘플 평가. launch 기본 max_speed=2.0m/s. 플래너 수정 없음.
+v13의 진행 보상/3초 horizon을 유지. 1초 이상 정차 시 안전한 후진 후보를 검사하는 복구 상태 추가. -0.25m/s, 약0.40m 또는3초 제한, 같은 지역 최대2회. 지도 및 최근4초(0.2초 간격)의 LiDAR 관측으로 후방 검사. 입력 이상 시 즉시 정지. 2m 벗어나면 복구 횟수 초기화. launch에서 allow_recovery=true, 노드 자체 기본값 false.
+검사: 지도 없을 때 및 후방 벽이 있을 때 recover 거부, 통로가 있을 때만 음의 속도. 기존 입력 stale/NaN 정지 검사 통과. 동적 장애물 환경의 일반적 안전성은 이 실험에서 검증하지 않음.
+복구 방향을 첫 구간 접선 대신 경로 누적거리1.5m 앞 보간 목표점 방향으로 변경. 코너 출구 쪽 자세 회복 유도.
+예측 속도 상한/하한에서 적용되지 않은 가속도를 하중이동 계산에 사용하던 오류 수정. (clamped_v - old_v)/dt를 사용.
+차체 판정 수정: 중심선 x=-0.29~0.4351m, 반경0.14m 캡슐. 실제 반폭0.1016m와 TTC front0.4351m 모두 포함. 정적 지도는9개 샘플 원으로 검사(최대중심간격0.0951m). 기존3개 반경0.20m 원보다 불필요한 측면 팽창 감소. 이미 여유 안쪽일 때 최소 반경0.12m 이하로는 허용하지 않음.
+{"label": "mppi_berlin_v17", "status": "stalled", "odom_messages": 6873, "drive_messages": 1285, "lap_times": [], "collisions": {"obstacle": 0, "wall": 0, "total": 0}, "mean_lap": null, "best_lap": null, "std_lap": null, "recorded_samples": 3217, "moving_path_rmse": 0.5102381363263718, "moving_path_max": 1.4335737061537617, "path_rmse": 1.116085695808875, "path_p95": 1.4730364773079967, "path_max": 1.5188055680961956, "heading_rmse_deg": 27.111457493717374, "steer_total_variation_per_sec": 0.5417955006495032, "mean_speed": 0.7857990669602682}
+
+[2026-11-27 정차 원인 조사 / mppi_berlin_v18]
+플래너 4개 파일 해시가 이전 기록 및 실행 컨테이너와 일치. Git 기준 변경은 Berlin 지도 선택 설정만 있음.
+코너 선행 조향을 위해 경로 접선 seed를 보간 PP seed로 변경하고 lookahead/속도별 폐루프 예측 후보를 추가. 최종 제어 선택은 MPPI 안전 샘플 평가. launch 기본 max_speed=2.0m/s. 플래너 수정 없음.
+v13의 진행 보상/3초 horizon을 유지. 1초 이상 정차 시 안전한 후진 후보를 검사하는 복구 상태 추가. -0.25m/s, 약0.40m 또는3초 제한, 같은 지역 최대2회. 지도 및 최근4초(0.2초 간격)의 LiDAR 관측으로 후방 검사. 입력 이상 시 즉시 정지. 2m 벗어나면 복구 횟수 초기화. launch에서 allow_recovery=true, 노드 자체 기본값 false.
+검사: 지도 없을 때 및 후방 벽이 있을 때 recover 거부, 통로가 있을 때만 음의 속도. 기존 입력 stale/NaN 정지 검사 통과. 동적 장애물 환경의 일반적 안전성은 이 실험에서 검증하지 않음.
+복구 방향을 첫 구간 접선 대신 경로 누적거리1.5m 앞 보간 목표점 방향으로 변경. 코너 출구 쪽 자세 회복 유도.
+예측 속도 상한/하한에서 적용되지 않은 가속도를 하중이동 계산에 사용하던 오류 수정. (clamped_v - old_v)/dt를 사용.
+차체 판정 수정: 중심선 x=-0.29~0.4351m, 반경0.14m 캡슐. 실제 반폭0.1016m와 TTC front0.4351m 모두 포함. 정적 지도는9개 샘플 원으로 검사(최대중심간격0.0951m). 기존3개 반경0.20m 원보다 불필요한 측면 팽창 감소. 이미 여유 안쪽일 때 최소 반경0.12m 이하로는 허용하지 않음.
+짧은 좌/우 조향 후 반대 조향과 경로 복귀로 이어지는24개 회피 후보 추가.
+{"label": "mppi_berlin_v18", "status": "stalled", "odom_messages": 4272, "drive_messages": 779, "lap_times": [], "collisions": {"obstacle": 0, "wall": 0, "total": 0}, "mean_lap": null, "best_lap": null, "std_lap": null, "recorded_samples": 1934, "moving_path_rmse": 0.6018479162097963, "moving_path_max": 1.3699349240533474}
+
+[2026-11-27 정차 원인 조사 / mppi_berlin_v19]
+플래너 4개 파일 해시가 이전 기록 및 실행 컨테이너와 일치. Git 기준 변경은 Berlin 지도 선택 설정만 있음.
+코너 선행 조향을 위해 경로 접선 seed를 보간 PP seed로 변경하고 lookahead/속도별 폐루프 예측 후보를 추가. 최종 제어 선택은 MPPI 안전 샘플 평가. launch 기본 max_speed=2.0m/s. 플래너 수정 없음.
+v13의 진행 보상/3초 horizon을 유지. 1초 이상 정차 시 안전한 후진 후보를 검사하는 복구 상태 추가. -0.25m/s, 약0.40m 또는3초 제한, 같은 지역 최대2회. 지도 및 최근4초(0.2초 간격)의 LiDAR 관측으로 후방 검사. 입력 이상 시 즉시 정지. 2m 벗어나면 복구 횟수 초기화. launch에서 allow_recovery=true, 노드 자체 기본값 false.
+검사: 지도 없을 때 및 후방 벽이 있을 때 recover 거부, 통로가 있을 때만 음의 속도. 기존 입력 stale/NaN 정지 검사 통과. 동적 장애물 환경의 일반적 안전성은 이 실험에서 검증하지 않음.
+복구 방향을 첫 구간 접선 대신 경로 누적거리1.5m 앞 보간 목표점 방향으로 변경. 코너 출구 쪽 자세 회복 유도.
+예측 속도 상한/하한에서 적용되지 않은 가속도를 하중이동 계산에 사용하던 오류 수정. (clamped_v - old_v)/dt를 사용.
+차체 판정 수정: 중심선 x=-0.29~0.4351m, 반경0.14m 캡슐. 실제 반폭0.1016m와 TTC front0.4351m 모두 포함. 정적 지도는9개 샘플 원으로 검사(최대중심간격0.0951m). 기존3개 반경0.20m 원보다 불필요한 측면 팽창 감소. 이미 여유 안쪽일 때 최소 반경0.12m 이하로는 허용하지 않음.
+짧은 좌/우 조향 후 반대 조향과 경로 복귀로 이어지는24개 회피 후보 추가.
+정체 캡처 x=-0.474662 y=-3.080402 yaw=1.725615 steer=0.19952, map clearance0.411819. horizon60/max_speed2 조건에서0.1m/s 저속 궤적은 안전했지만 기존 비용은 정지 선택. 0.08/0.12/0.2/0.3m/s 후보20개 추가 및 soft clearance0.50->0.30m, weight200->50 보정. hard collision radius0.14 유지. 보정 후 동일 입력에서 양의 명령 확인. 원시 LiDAR 전부를 사용한 보수적 오프라인 재현이며 실제 노드는8빔 그룹 최솟값 사용.
+{"label": "mppi_berlin_v19", "status": "stalled", "odom_messages": 7424, "drive_messages": 1400, "lap_times": [], "collisions": {"obstacle": 0, "wall": 0, "total": 0}, "mean_lap": null, "best_lap": null, "std_lap": null, "recorded_samples": 3500, "moving_path_rmse": 0.5492837454110641, "moving_path_max": 1.6075838198467092, "path_rmse": 1.1245777268728336, "path_p95": 1.4745219764024322, "path_max": 1.4745219764024322, "heading_rmse_deg": 50.8474284269372, "steer_total_variation_per_sec": 0.4882854573504462, "mean_speed": 0.7822923806405914}
+
+[2026-11-27 정차 수정 산출물 동기화]
+race_stack/controller_cpp 원본 소스와 컨테이너 team_pp_test에 반영. patches/controller_mppi.patch 재생성 및 정방향/역방향 apply 검사 통과. 플래너 해시 불변. 실험 CSV와 소스/바이너리 해시 갱신. 커밋/push하지 않음.
+주의: 실험 장애물9는 요청 수이며 실제 생성 수는 맵 간격에 따라7~8개 등으로 달라지고 랩마다 배치도 변경됨. race 로그 참조. 평균 랩타임은 첫 scored lap 제외 기준.
+
+[2026-11-27 핵심 발견 및 현재 결론]
+추적 중인 mppi_planner .py/.yaml/.pt 파일 12개의 팀 소스와 컨테이너 실행 파일 해시 전부 일치. HEAD 대비 변경은 config.yaml의 Berlin 선택뿐. GitHub의 최신 원격 커밋 여부는 별도 fetch하지 않았으며 현재 체크아웃 기준이다.
+local_waypoints의 LiDAR->map 변환(+0.27m 및 yaw 회전)은 World.observe의 LiDAR 원점 정의와 일치함을 코드 대조.
+v18 정체 입력을 원본 Berlin PNG와 대조: 경로를2cm 이하 간격으로251점 샘플링한 중29점이 occupied. 첫 침범은 경로거리0.92643957m. 원래 waypoint 인덱스3,4도 벽 내부. 이는 controller clearance 팽창 판정이 아니라 원본 픽셀 판정이다. LiDAR 벽 위치도 일치. path_map_evidence.json 및 stall.png 참조.
+컨트롤러의 후보 필터/저속 후보/비용/하중이동 모델 오류는 수정했고 정체 스냅샷 재현20회에서 안전한 양의 명령을 확인. 그러나 최종v19도 한 랩 이후 정체: 반복 완주 및 정차 완전 해결은 입증하지 못함. 실험 전부 collision0인 것으로 일반 안전성을 주장하지 않음.
+플래너는 편집하지 않았고 벽 통과 경로의 강제 추종이나 충돌 검사 해제는 하지 않았다. 현재는 실험 후보이며 안정화 완료 버전으로 표시하거나 main에 커밋/push하지 않았다. 실행 중인 기존 ROS_DOMAIN_ID=0 프로세스는 재시작하지 않았고 빌드된 파일과 다를 수 있다.
+다음 필요한 대조: 팀원의 성공한 지도/체크포인트/장애물 조건/실행 명령. 컨트롤러만으로 벽 너머의 경로를 계속 추종하게 만드는 것은 완주 해결이 아니다.
+
+[2026-11-27 사용자 요청으로 최신 실험 버전 화면 실행]
+기존 domain0 프로세스를 종료하고 최신 빌드로 재실행. Berlin/GT, Base MPPI --cpp-pp, MPPI 컨트롤러 max_speed2.0 horizon60 allow_recovery=true. seed2026 장애물9요청(최초8개 생성), RViz 및 race_manager 실행. Windows RViz 창 생성 및 actual 약2m/s 주행 로그 확인. 정체 완전 해결 또는 반복 완주 검증을 의미하지 않음.
+
+[2026-11-27 v20: 사용자 요청, 곡률 기반 lookahead]
+수정 파일: race_stack/controller_cpp/include/mppi_tracker.hpp. adaptive_lookahead 추가 및 tracking_seed의 lookahead 계산을 교체. 플래너 변경 없음. MPPI 전체 예측 horizon60(dt0.05, 3초)는 유지. PP 기반 warm-start/후보 생성의 목표점 거리만 조정; MPPI의 모든 후보가 하나의 lookahead를 사용하는 것은 아님.
+L0=max(0.35,0.2+m*v); L=max(0.35,L0/(1+0.6*kappa_preview)). 거리 단위m, 속도m/s, m은s, 곡률1/m, gain0.6은m. 기본 warm-start m=0.35s, 후보마다기존m 유지. kappa는 세 점 외접원의 역반경 절댓값2*abs(cross)/(a*b*chord), 최대3/m로 제한. 최근접 투영 기준 전방L0+0.5m 구간(뒤0.1m 허용)의 최대값. 길이0.05m 미만의 퇴화/매우 짧은 삼각형은 제외. 경험적 후보 생성 보정식이며 안정성/최적성 증명은 아님.
+기능 검사 PASS: v2m/s,m0.35s일 때 직선0.90m, R1m좌/우코너0.5625m, R0.5m코너0.409091m; 좌우대칭/하한 검사. 기존 기본추종·전후방장애물거부·지도없는후진금지 검사 PASS. 빌드 PASS, ROS stale/NaN/입력복구 검사 PASS.
+Berlin/GT/seed2026/장애물9요청/max_speed2.0 조건의 실제 주행 결과:
+{"label": "mppi_berlin_v20", "status": "stalled", "odom_messages": 4735, "drive_messages": 869, "lap_times": [], "collisions": {"obstacle": 0, "wall": 0, "total": 0}, "mean_lap": null, "best_lap": null, "std_lap": null, "recorded_samples": 2151, "moving_path_rmse": 0.7707147345828622, "moving_path_max": 1.4007162446852}
+곡률에 따른 거리 감소는 구현·검증했으나 이 변경만으로 정체 또는 충돌 문제가 해결되었다고 주장하지 않음.
+
+[2026-11-27 정차 수정 산출물 동기화]
+race_stack/controller_cpp 원본 소스와 컨테이너 team_pp_test에 반영. patches/controller_mppi.patch 재생성 및 정방향/역방향 apply 검사 통과. 플래너 해시 불변. 실험 CSV와 소스/바이너리 해시 갱신. 커밋/push하지 않음.
+주의: 실험 장애물9는 요청 수이며 실제 생성 수는 맵 간격에 따라7~8개 등으로 달라지고 랩마다 배치도 변경됨. race 로그 참조. 평균 랩타임은 첫 scored lap 제외 기준.
+
+[2026-11-27 사용자 승인: 플래너 + 컨트롤러 공동 수정 시작]
+기존 플래너 무수정 제한을 사용자 요청으로 변경. 학습 체크포인트는 유지. planner.py 최종 출력 hard validation, environment.py 지도좌표/원시스캔 메타데이터, path_guard.py 지도/원시LiDAR 경로검사 및 A*대체경로, ros_node.py 경로선택상태 로그 추가. 컨트롤러는 모든waypoint속도0인 요청을 명시적정지로 처리해 전진보상/저속후보가 정지를 무시하지 않도록 수정. 아직 검증 전.
+
+[2026-11-27 사용자 승인: 플래너 + 컨트롤러 공동 수정 시작]
+기존 플래너 무수정 제한을 사용자 요청으로 변경. 학습 체크포인트는 유지. planner.py 최종 출력 hard validation, environment.py 지도좌표/원시스캔 메타데이터, path_guard.py 지도/원시LiDAR 경로검사 및 A*대체경로, ros_node.py 경로선택상태 로그 추가. 컨트롤러는 모든waypoint속도0인 요청을 명시적정지로 처리해 전진보상/저속후보가 정지를 무시하지 않도록 수정. 아직 검증 전.
+
+[2026-11-27 사용자 승인: 플래너 + 컨트롤러 공동 수정 시작]
+기존 플래너 무수정 제한을 사용자 요청으로 변경. 학습 체크포인트는 유지. planner.py 최종 출력 hard validation, environment.py 지도좌표/원시스캔 메타데이터, path_guard.py 지도/원시LiDAR 경로검사 및 A*대체경로, ros_node.py 경로선택상태 로그 추가. 컨트롤러는 모든waypoint속도0인 요청을 명시적정지로 처리해 전진보상/저속후보가 정지를 무시하지 않도록 수정. 아직 검증 전.
+
+[2026-11-27 사용자 승인: 플래너 + 컨트롤러 공동 수정 시작]
+기존 플래너 무수정 제한을 사용자 요청으로 변경. 학습 체크포인트는 유지. planner.py 최종 출력 hard validation, environment.py 지도좌표/원시스캔 메타데이터, path_guard.py 지도/원시LiDAR 경로검사 및 A*대체경로, ros_node.py 경로선택상태 로그 추가. 컨트롤러는 모든waypoint속도0인 요청을 명시적정지로 처리해 전진보상/저속후보가 정지를 무시하지 않도록 수정. 아직 검증 전.
+
+[2026-11-27 사용자 승인: 플래너 + 컨트롤러 공동 수정 시작]
+기존 플래너 무수정 제한을 사용자 요청으로 변경. 학습 체크포인트는 유지. planner.py 최종 출력 hard validation, environment.py 지도좌표/원시스캔 메타데이터, path_guard.py 지도/원시LiDAR 경로검사 및 A*대체경로, ros_node.py 경로선택상태 로그 추가. 컨트롤러는 모든waypoint속도0인 요청을 명시적정지로 처리해 전진보상/저속후보가 정지를 무시하지 않도록 수정. 아직 검증 전.
+
+[통합 시험 결과 integrated_guard_v1]
+{"label": "integrated_guard_v1", "status": "stalled", "odom_messages": 4976, "drive_messages": 914, "lap_times": [], "collisions": {"obstacle": 0, "wall": 0, "total": 0}, "mean_lap": null, "best_lap": null, "std_lap": null, "recorded_samples": 2277, "moving_path_rmse": 0.4556616496072215, "moving_path_max": 0.9596615572434947, "path_rmse": 0.43447203694982467, "path_p95": 0.780596780826766, "path_max": 0.8478717215718854, "heading_rmse_deg": 8.188964367978427, "steer_total_variation_per_sec": 0.28668431720380694, "mean_speed": 0.4899308326554764}
+
+[통합 시험 결과 integrated_guard_v2]
+{"label": "integrated_guard_v2", "status": "stalled", "odom_messages": 2890, "drive_messages": 493, "lap_times": [], "collisions": {"obstacle": 0, "wall": 0, "total": 0}, "mean_lap": null, "best_lap": null, "std_lap": null, "recorded_samples": 1259, "moving_path_rmse": 0.33547184049660506, "moving_path_max": 0.5131283082610766}
+
+[통합 시험 결과 integrated_guard_v3]
+{"label": "integrated_guard_v3", "status": "stalled", "odom_messages": 2627, "drive_messages": 452, "lap_times": [], "collisions": {"obstacle": 0, "wall": 0, "total": 0}, "mean_lap": null, "best_lap": null, "std_lap": null, "recorded_samples": 1120, "moving_path_rmse": 0.3552043336504038, "moving_path_max": 0.6542104725411423}
+
+[통합 시험 결과 integrated_guard_v4]
+{"label": "integrated_guard_v4", "status": "stalled", "odom_messages": 2928, "drive_messages": 499, "lap_times": [], "collisions": {"obstacle": 0, "wall": 0, "total": 0}, "mean_lap": null, "best_lap": null, "std_lap": null, "recorded_samples": 1272, "moving_path_rmse": 0.4460050463324293, "moving_path_max": 0.7600711766245881}
+
+[2026-11-27 사용자 승인: 플래너 + 컨트롤러 공동 수정 시작]
+기존 플래너 무수정 제한을 사용자 요청으로 변경. 학습 체크포인트는 유지. planner.py 최종 출력 hard validation, environment.py 지도좌표/원시스캔 메타데이터, path_guard.py 지도/원시LiDAR 경로검사 및 A*대체경로, ros_node.py 경로선택상태 로그 추가. 컨트롤러는 모든waypoint속도0인 요청을 명시적정지로 처리해 전진보상/저속후보가 정지를 무시하지 않도록 수정. 아직 검증 전.
+
+[2026-11-27 사용자 승인: 플래너 + 컨트롤러 공동 수정 시작]
+기존 플래너 무수정 제한을 사용자 요청으로 변경. 학습 체크포인트는 유지. planner.py 최종 출력 hard validation, environment.py 지도좌표/원시스캔 메타데이터, path_guard.py 지도/원시LiDAR 경로검사 및 A*대체경로, ros_node.py 경로선택상태 로그 추가. 컨트롤러는 모든waypoint속도0인 요청을 명시적정지로 처리해 전진보상/저속후보가 정지를 무시하지 않도록 수정. 아직 검증 전.
+
+[통합 시험 결과 integrated_guard_v5]
+{"label": "integrated_guard_v5", "status": "stalled", "odom_messages": 2606, "drive_messages": 449, "lap_times": [], "collisions": {"obstacle": 0, "wall": 0, "total": 0}, "mean_lap": null, "best_lap": null, "std_lap": null, "recorded_samples": 1095, "moving_path_rmse": 0.41602617382477697, "moving_path_max": 0.5636296067366566}
+
+[통합 시험 결과 integrated_guard_v6]
+{"label": "integrated_guard_v6", "status": "timeout", "odom_messages": 16343, "drive_messages": 3193, "lap_times": [61.4], "collisions": {"obstacle": 0, "wall": 0, "total": 0}, "mean_lap": 61.4, "best_lap": 61.4, "std_lap": 0.0, "recorded_samples": 7865, "moving_path_rmse": 0.3734401179607813, "moving_path_max": 0.9483995225309589, "path_rmse": 0.4112662909872018, "path_p95": 0.8137615185109602, "path_max": 0.9483995225309589, "heading_rmse_deg": 12.948840560226712, "steer_total_variation_per_sec": 1.2651292911767595, "mean_speed": 0.8022488406754101}
+
+[2026-11-27 속도 상향 + 곡률 기반 속도 계획 작업 시작]
+고정1.5m/s 및 학습모델 속도 상한 대신 검증된 경로의 곡률·제동거리로 속도 프로파일 재계산. 설정은 mppi_planner/config.yaml tracking_speed. 3m/s부터 검증 후 상향. planning guard와 충돌검사 유지.
+
+[2026-11-27 속도 상향 + 곡률 기반 속도 계획 작업 시작]
+고정1.5m/s 및 학습모델 속도 상한 대신 검증된 경로의 곡률·제동거리로 속도 프로파일 재계산. 설정은 mppi_planner/config.yaml tracking_speed. 3m/s부터 검증 후 상향. planning guard와 충돌검사 유지.
+
+[곡률 속도 시험 integrated_guard_v6_repeat]
+{"version": "integrated_guard_v6_repeat", "max_speed": 1.5, "status": "completed", "laps": 3, "collisions": 0, "mean_lap": 60.5945, "lap_times": [59.829, 61.36], "peak_actual_speed": 1.4894467886613978, "peak_command_speed": 1.5, "longest_stationary_s": 0.0}
+
+[곡률 속도 시험 speed_profile_v1]
+{"version": "speed_profile_v1", "max_speed": 3.0, "status": "completed", "laps": 3, "collisions": 0, "mean_lap": 37.614999999999995, "lap_times": [34.611, 40.619], "peak_actual_speed": 2.0872940580609605, "peak_command_speed": 2.2235820293426514, "longest_stationary_s": 0.0}
+
+[곡률 속도 시험 speed_profile_v2_cap4]
+{"version": "speed_profile_v2_cap4", "max_speed": 4.0, "status": "completed", "laps": 3, "collisions": 0, "mean_lap": 37.6965, "lap_times": [36.253, 39.14], "peak_actual_speed": 2.124606694195475, "peak_command_speed": 2.194960117340088, "longest_stationary_s": 0.0, "max_lat_acc": 3.0}
+
+[곡률 속도 시험 speed_profile_v3_lat35]
+{"version": "speed_profile_v3_lat35", "max_speed": 4.0, "status": "completed", "laps": 3, "collisions": 0, "mean_lap": 38.953, "lap_times": [39.973, 37.933], "peak_actual_speed": 2.1934789621113095, "peak_command_speed": 2.267331600189209, "longest_stationary_s": 1.0300170660000276, "max_lat_acc": 3.5}
+
+[2026-11-27 최종 속도 설정] 상한3.0/횡가속도3.0 선택. 평균37.615초/3랩 충돌0. 상한4.0은37.6965초, 횡가속도3.5는38.953초. 소수 랩이므로 3과4의 성능 차이는 유의하다고 단정하지 않음. 저장소/컨테이너 소스 해시 일치 확인. 실행 명령 및 바이너리 해시 갱신.
+
+[컨트롤러 속도 재계획 실험 시작] 사용자 요청: 10초대 목표, 플래너 속도를 넘는 컨트롤러 속도 계획. 이전 파일 백업. 플래너 변경 없이 C++ 경로 곡률/제동거리 속도 재계획 옵션 추가. 정지점 및 충돌검사 유지. 실험 상한6/횡가속도6/가속4/제동4/horizon40. 아직 성공 미검증.
+
+[컨트롤러 속도 재계획 시험 결과]
+[{"version": "ctrl_speed_v1_lat6", "status": "completed", "laps": 3, "collisions": 0, "mean_lap": 25.049999999999997, "lap_times": [25.301, 24.799], "peak_actual": 3.350781170907454, "peak_command": 3.6293673515319824, "parameters": {"max_speed": "6.0", "max_lat_acc": "6.0", "replan_speed": "true", "max_acceleration": "4.0", "max_braking": "4.0", "horizon": "40", "allow_recovery": "true", "map_yaml": "$(find-pkg-prefix stack_master)/../../stack_master/maps/$(var map_name)/$(var map_name).yaml"}}, {"version": "ctrl_speed_v2_lat8", "status": "completed", "laps": 3, "collisions": 0, "mean_lap": 20.966, "lap_times": [18.931, 23.001], "peak_actual": 3.725023013696839, "peak_command": 4.2770586013793945, "parameters": {"max_speed": "6.0", "max_lat_acc": "8.0", "replan_speed": "true", "max_acceleration": "6.0", "max_braking": "5.0", "horizon": "32", "allow_recovery": "true", "map_yaml": "$(find-pkg-prefix stack_master)/../../stack_master/maps/$(var map_name)/$(var map_name).yaml"}}, {"version": "ctrl_speed_v3_lat95", "status": "completed", "laps": 3, "collisions": 0, "mean_lap": 19.299500000000002, "lap_times": [18.46, 20.139], "peak_actual": 3.9014304909022024, "peak_command": 4.391060829162598, "parameters": {"max_speed": "6.0", "max_lat_acc": "9.5", "replan_speed": "true", "max_acceleration": "6.0", "max_braking": "5.0", "horizon": "32", "allow_recovery": "true", "map_yaml": "$(find-pkg-prefix stack_master)/../../stack_master/maps/$(var map_name)/$(var map_name).yaml"}}, {"version": "ctrl_speed_v3_repeat5", "status": "completed", "laps": 5, "collisions": 0, "mean_lap": 20.56825, "lap_times": [19.977, 21.089, 18.719, 22.488], "peak_actual": 3.9675381085806944, "peak_command": 4.449736595153809, "parameters": {"max_speed": "6.0", "max_lat_acc": "9.5", "replan_speed": "true", "max_acceleration": "6.0", "max_braking": "5.0", "horizon": "32", "allow_recovery": "true", "map_yaml": "$(find-pkg-prefix stack_master)/../../stack_master/maps/$(var map_name)/$(var map_name).yaml"}}, {"version": "ctrl_speed_v4_acc8", "status": "completed", "laps": 5, "collisions": 0, "mean_lap": 21.308, "lap_times": [21.194, 18.27, 21.023, 24.745], "peak_actual": 4.058361282063313, "peak_command": 4.652552604675293, "parameters": {"max_speed": "6.0", "max_lat_acc": "9.5", "replan_speed": "true", "max_acceleration": "8.0", "max_braking": "7.0", "horizon": "32", "allow_recovery": "true", "map_yaml": "$(find-pkg-prefix stack_master)/../../stack_master/maps/$(var map_name)/$(var map_name).yaml"}}, {"version": "ctrl_speed_v5_samples512", "status": "collision", "laps": 0, "collisions": 1, "mean_lap": null, "lap_times": [], "peak_actual": 3.878676652410277, "peak_command": 4.406800746917725, "parameters": {"max_speed": "6.0", "max_lat_acc": "9.5", "replan_speed": "true", "max_acceleration": "6.0", "max_braking": "5.0", "samples": "512", "horizon": "32", "allow_recovery": "true", "map_yaml": "$(find-pkg-prefix stack_master)/../../stack_master/maps/$(var map_name)/$(var map_name).yaml"}}]
+최종 launch:
+<launch>
+  <arg name="max_speed" default="6.0"/>
+  <arg name="map_name" default="berlin"/>
+  <node pkg="controller_cpp" exec="mppi_controller_node" name="mppi_controller" output="screen">
+    <param name="max_speed" value="$(var max_speed)"/>
+    <param name="max_lat_acc" value="9.5"/>
+    <param name="replan_speed" value="true"/>
+    <param name="max_acceleration" value="6.0"/>
+    <param name="max_braking" value="5.0"/>
+    <param name="samples" value="256"/>
+    <param name="horizon" value="32"/>
+    <param name="allow_recovery" value="true"/>
+    <param name="map_yaml" value="$(find-pkg-prefix stack_master)/../../stack_master/maps/$(var map_name)/$(var map_name).yaml"/>
+  </node>
+</launch>
+
+플래너 변경 없음 및 runtime/source 해시 일치 검증 완료.
+
+최종 선택 및 재실행 확인
+- 선택: 후보256개, 상한6m/s, 횡가속도9.5m/s², 가속6m/s², 제동5m/s², horizon32(dt=.05s).
+- 선택 설정: 3랩 평균19.2995초/충돌0, 5랩 재시험 평균20.56825초/충돌0.
+- 512개 후보 실험은 장애물 충돌1회로 폐기, 256개로 복구 완료.
+- 10초대 랩은 달성했으나 모든 랩20초 미만 또는 평균10초대를 안정적으로 유지하는 목표는 미달성.
+- 재실행한 RViz 창 확인. 주행 로그 약2.6~2.9m/s로 차량 이동 확인.
+- 화면 재실행 중 복구 동작과 scorer의 위치이동/무효 랩 알림이 있었음.
+  재실행 로그의13.38초는 정상 한 바퀴 기록이 아니므로 성능 기록에 포함하지 않음.
+- 저장소/컨테이너 소스 해시 일치, 플래너 변경 없음, 패치 적용 검사 통과. 커밋/push 하지 않음.
+
+
+[후진 금지 조건 반영 시작] 역주행 복구 함수 및 실행 분기 제거. 최종 /drive 발행 속도는 0 이상으로 강제. 이전 파일 백업.
+
+[후진 금지 조건 반영 시작] 역주행 복구 함수 및 실행 분기 제거. 최종 /drive 발행 속도는 0 이상으로 강제. 이전 파일 백업.
+
+최신 수정 / 후진 금지 및 고속화 비교 실험
+최종 적용 범위: 이전 컨트롤러 + 후진 복구 함수/분기 제거 + 음수 명령 방지.
+고속화/전진탈출/GT입력/서보보정 후보는 주행 실패로 최종 코드에서 제외하고 시험별 source에 보관.
+아래 상세 변경 설명은 실험 이력이며, 모두 현재 활성화된 기능이라는 뜻이 아님.
+사용자 조건: 충돌해도 후진 금지. 완만한 구간에서 가속하여 랩타임 개선.
+
+수정 파일 및 문제/해결
+1. mppi_tracker.hpp
+ - 음수 속도를 만드는 recover() 함수 삭제.
+ - 조향각이 작고 슬립이 작을 때만 가속 한도와 목표속도 추종 이득을 높임.
+   w=clip((0.14-max(|현재조향|,|후보조향|))/0.10,0,1)*clip((0.10-|slip|)/0.05,0,1)
+   a_limit=a_corner+w*max(0,a_straight-a_corner). 각도 단위rad, 가속m/s².
+   후보 생성, 예측 모델 모두 같은 가속 제한 적용. 코너 곡률/제동거리 제한 유지.
+ - 기존 현재 여유가0.12m 미만이면 모든 후보가 탈락하는 정차 문제 수정.
+   현재 여유가 설정값보다 작으면 기존 여유를 더 줄이지 않고 예측 끝에는
+   정상 여유를 회복하는 전진 궤적만 허용. 실제 접촉/0거리 및 정면 막힘은 거부.
+ - SPEED_LIMIT 진단용 최적화/곡률/추종오차/조향 제한값 추가.
+ - 출력 직전에 속도를 잘라내면 충돌 검사 때 예측한 궤적과 달라지는 문제 수정.
+   limit_control()에서 곡률/추종오차/조향 제한을 후보 생성·가중평균 재검증에 동일 적용.
+   최종 속도 명령은 검증된 첫 가속도로부터 계산하며 추가 속도 자르기를 하지 않음.
+   감속도 한도 때문에 이미 상한보다 빠른 경우 순간적으로 상한 아래가 되는 것은 아님.
+ - 서보 응답 보정: simulator pid는10ms마다 다시 계산됨. 50ms 명령 유지에서
+   e_next=e_now*(1-k*0.01)이므로 K_eff=(1-product(1-k_i*0.01))/0.05.
+   command=v+a/K_eff로 변환. 정지 출발 첫 단계만 다른kp도 반영.
+   기존 순간kp로 역산하면 특히 제동이 예측보다 약해지는 문제를 줄임.
+   음수 명령 없이 가능한 제동 한도도 후보 예측에 반영.
+   단위 검사: 정지 출발/가속/제동에서 simulator PID5회와 첫 예측 속도 차이<1e-6.
+2. mppi_controller_node.cpp
+ - 후진 복구 실행 분기·상태·과거 후진용 스캔 저장 제거.
+ - 최종 /drive 속도 발행에 isfinite 및 max(0,speed) 강제. 실패 시0으로 정지.
+ - straight_acceleration, straight_gain 파라미터 및 속도 제한 진단 로그 추가.
+ - GT 위치 사용 시 속도/회전속도도 /car_state/odom_GT로 맞추는 선택 옵션 추가.
+   기본 입력은 기존 /car_state/odom. GT는 비교 실험용이며 최종 선택은 아래 launch 참조.
+   시뮬레이터 base_classes.py는 linear_vels_x=state[3], linear_vels_y=0,
+   ang_vels_z=state[5]를 발행하므로 GT 횡속도로 슬립을 계산하면 항상0이 됨.
+   estimate_slip_from_pose=true일 때 beta=atan2(delta_y,delta_x)-평균차체방향을
+   wrap하고 저역통과 필터링하여 사용. 정지/짧은변위/위치점프는 추정에서 제외.
+3. mppi_controller_launch.xml
+ - allow_recovery 제거, 직선 가속과 충돌 검사 여유 파라미터 설정.
+4. 시험/공유
+ - 회귀 검사에 정차·명시적0경로에서 음수 명령 없음, 전진 탈출 및 정면 장애물 거부 추가.
+ - 주행 결과에 최소 명령속도/실제속도, 음수명령 샘플, 실제 후진(<-0.05m/s) 샘플 저장.
+ - controller_mppi.patch, 소스/바이너리 해시, 실행 명령 갱신.
+ - 플래너 변경 없음. 후진 금지 전 코드 및 바탕화면 기록 별도 백업.
+
+실험조건: Berlin, GT, seed2026, 장애물9개 요청(실제 개수는 배치 가능 여부에 따라 달라짐).
+평균은 첫 scored lap 제외. 무효/충돌 랩 제외하며 실패 실험도 아래 보존.
+이전 5랩 평균20.56825초는 후진 허용 버전이므로 새로운 조건의 성공 기준으로 대체할 수 없음.
+
+현재 launch
+<launch>
+  <arg name="max_speed" default="6.0"/>
+  <arg name="map_name" default="berlin"/>
+  <node pkg="controller_cpp" exec="mppi_controller_node" name="mppi_controller" output="screen">
+    <param name="max_speed" value="$(var max_speed)"/>
+    <param name="max_lat_acc" value="9.5"/>
+    <param name="replan_speed" value="true"/>
+    <param name="max_acceleration" value="6.0"/>
+    <param name="max_braking" value="5.0"/>
+    <param name="samples" value="256"/>
+    <param name="horizon" value="32"/>
+    <param name="map_yaml" value="$(find-pkg-prefix stack_master)/../../stack_master/maps/$(var map_name)/$(var map_name).yaml"/>
+  </node>
+</launch>
+
+실험 결과
+[
+  {
+    "version": "forward_v10_conservative",
+    "status": "stalled",
+    "laps": 1,
+    "collisions": 0,
+    "mean_lap": null,
+    "lap_times": [],
+    "peak_actual": 3.294011551000719,
+    "peak_command": 3.757129430770874,
+    "parameters": {
+      "max_speed": "6.0",
+      "max_lat_acc": "6.0",
+      "replan_speed": "true",
+      "max_acceleration": "4.0",
+      "max_braking": "4.0",
+      "samples": "256",
+      "horizon": "40",
+      "map_yaml": "$(find-pkg-prefix stack_master)/../../stack_master/maps/$(var map_name)/$(var map_name).yaml"
+    },
+    "min_command_speed": 0.0,
+    "min_actual_speed": 0.0,
+    "negative_command_samples": 0,
+    "reverse_motion_samples": 0
+  },
+  {
+    "version": "forward_v1_baseline",
+    "status": "collision",
+    "laps": 0,
+    "collisions": 1,
+    "mean_lap": null,
+    "lap_times": [],
+    "peak_actual": 3.7693747823656767,
+    "peak_command": 4.104970455169678,
+    "parameters": {
+      "max_speed": "6.0",
+      "max_lat_acc": "9.5",
+      "replan_speed": "true",
+      "max_acceleration": "6.0",
+      "max_braking": "5.0",
+      "samples": "256",
+      "horizon": "32",
+      "map_yaml": "$(find-pkg-prefix stack_master)/../../stack_master/maps/$(var map_name)/$(var map_name).yaml"
+    },
+    "min_command_speed": 0.0,
+    "min_actual_speed": 0.0,
+    "negative_command_samples": 0,
+    "reverse_motion_samples": 0
+  },
+  {
+    "version": "forward_v2_gentle",
+    "status": "stalled",
+    "laps": 0,
+    "collisions": 0,
+    "mean_lap": null,
+    "lap_times": [],
+    "peak_actual": 3.76521837009502,
+    "peak_command": 4.41424560546875,
+    "parameters": {
+      "max_speed": "6.0",
+      "max_lat_acc": "9.5",
+      "replan_speed": "true",
+      "max_acceleration": "6.0",
+      "straight_acceleration": "8.0",
+      "straight_gain": "4.0",
+      "collision_radius": "0.16",
+      "max_braking": "5.0",
+      "samples": "256",
+      "horizon": "32",
+      "map_yaml": "$(find-pkg-prefix stack_master)/../../stack_master/maps/$(var map_name)/$(var map_name).yaml"
+    },
+    "min_command_speed": 0.0,
+    "min_actual_speed": 0.0,
+    "negative_command_samples": 0,
+    "reverse_motion_samples": 0
+  },
+  {
+    "version": "forward_v3_escape",
+    "status": "collision",
+    "laps": 3,
+    "collisions": 1,
+    "mean_lap": 19.4185,
+    "lap_times": [
+      20.337,
+      18.5
+    ],
+    "peak_actual": 4.035517027202752,
+    "peak_command": 4.926215648651123,
+    "parameters": {
+      "max_speed": "6.0",
+      "max_lat_acc": "9.5",
+      "replan_speed": "true",
+      "max_acceleration": "6.0",
+      "straight_acceleration": "8.0",
+      "straight_gain": "4.0",
+      "collision_radius": "0.16",
+      "max_braking": "5.0",
+      "samples": "256",
+      "horizon": "32",
+      "map_yaml": "$(find-pkg-prefix stack_master)/../../stack_master/maps/$(var map_name)/$(var map_name).yaml"
+    },
+    "min_command_speed": 0.0,
+    "min_actual_speed": 0.0,
+    "negative_command_samples": 0,
+    "reverse_motion_samples": 0
+  },
+  {
+    "version": "forward_v4_brake7",
+    "status": "stalled",
+    "laps": 0,
+    "collisions": 0,
+    "mean_lap": null,
+    "lap_times": [],
+    "peak_actual": 3.9924117706513256,
+    "peak_command": 4.723719596862793,
+    "parameters": {
+      "max_speed": "6.0",
+      "max_lat_acc": "9.5",
+      "replan_speed": "true",
+      "max_acceleration": "6.0",
+      "straight_acceleration": "8.0",
+      "straight_gain": "4.0",
+      "collision_radius": "0.20",
+      "max_braking": "7.0",
+      "samples": "256",
+      "horizon": "32",
+      "map_yaml": "$(find-pkg-prefix stack_master)/../../stack_master/maps/$(var map_name)/$(var map_name).yaml"
+    },
+    "min_command_speed": 0.0,
+    "min_actual_speed": 0.0,
+    "negative_command_samples": 0,
+    "reverse_motion_samples": 0
+  },
+  {
+    "version": "forward_v5_gt",
+    "status": "collision",
+    "laps": 0,
+    "collisions": 1,
+    "mean_lap": null,
+    "lap_times": [],
+    "peak_actual": 3.6566894070377014,
+    "peak_command": 4.331172943115234,
+    "parameters": {
+      "max_speed": "6.0",
+      "max_lat_acc": "9.5",
+      "replan_speed": "true",
+      "max_acceleration": "6.0",
+      "straight_acceleration": "8.0",
+      "straight_gain": "4.0",
+      "collision_radius": "0.16",
+      "max_braking": "5.0",
+      "odom_topic": "/car_state/odom_GT",
+      "estimate_slip_from_pose": "true",
+      "samples": "256",
+      "horizon": "32",
+      "map_yaml": "$(find-pkg-prefix stack_master)/../../stack_master/maps/$(var map_name)/$(var map_name).yaml"
+    },
+    "min_command_speed": 0.0,
+    "min_actual_speed": 0.0,
+    "negative_command_samples": 0,
+    "reverse_motion_samples": 0
+  },
+  {
+    "version": "forward_v6_proposals",
+    "status": "collision",
+    "laps": 2,
+    "collisions": 1,
+    "mean_lap": 21.779,
+    "lap_times": [
+      21.779
+    ],
+    "peak_actual": 4.057728777814699,
+    "peak_command": 4.3758063316345215,
+    "parameters": {
+      "max_speed": "6.0",
+      "max_lat_acc": "8.0",
+      "replan_speed": "true",
+      "max_acceleration": "6.0",
+      "straight_acceleration": "8.0",
+      "straight_gain": "3.0",
+      "collision_radius": "0.16",
+      "max_braking": "5.0",
+      "odom_topic": "/car_state/odom",
+      "estimate_slip_from_pose": "false",
+      "samples": "256",
+      "horizon": "32",
+      "map_yaml": "$(find-pkg-prefix stack_master)/../../stack_master/maps/$(var map_name)/$(var map_name).yaml"
+    },
+    "min_command_speed": 0.0,
+    "min_actual_speed": 0.0,
+    "negative_command_samples": 0,
+    "reverse_motion_samples": 0
+  },
+  {
+    "version": "forward_v7_consistent",
+    "status": "stalled",
+    "laps": 1,
+    "collisions": 0,
+    "mean_lap": null,
+    "lap_times": [],
+    "peak_actual": 3.481965547484062,
+    "peak_command": 4.130234241485596,
+    "parameters": {
+      "max_speed": "6.0",
+      "max_lat_acc": "8.0",
+      "replan_speed": "true",
+      "max_acceleration": "6.0",
+      "straight_acceleration": "8.0",
+      "straight_gain": "3.0",
+      "collision_radius": "0.16",
+      "max_braking": "5.0",
+      "odom_topic": "/car_state/odom",
+      "estimate_slip_from_pose": "false",
+      "samples": "256",
+      "horizon": "32",
+      "map_yaml": "$(find-pkg-prefix stack_master)/../../stack_master/maps/$(var map_name)/$(var map_name).yaml"
+    },
+    "min_command_speed": 0.0,
+    "min_actual_speed": 0.0,
+    "negative_command_samples": 0,
+    "reverse_motion_samples": 0
+  },
+  {
+    "version": "forward_v8_servo",
+    "status": "stalled",
+    "laps": 0,
+    "collisions": 0,
+    "mean_lap": null,
+    "lap_times": [],
+    "peak_actual": 3.4102162805281213,
+    "peak_command": 3.984625816345215,
+    "parameters": {
+      "max_speed": "6.0",
+      "max_lat_acc": "8.0",
+      "replan_speed": "true",
+      "max_acceleration": "6.0",
+      "straight_acceleration": "8.0",
+      "straight_gain": "3.0",
+      "collision_radius": "0.16",
+      "max_braking": "5.0",
+      "odom_topic": "/car_state/odom",
+      "estimate_slip_from_pose": "false",
+      "samples": "256",
+      "horizon": "32",
+      "map_yaml": "$(find-pkg-prefix stack_master)/../../stack_master/maps/$(var map_name)/$(var map_name).yaml"
+    },
+    "min_command_speed": 0.0,
+    "min_actual_speed": 0.0,
+    "negative_command_samples": 0,
+    "reverse_motion_samples": 0
+  },
+  {
+    "version": "forward_v9_restore",
+    "status": "stalled",
+    "laps": 0,
+    "collisions": 0,
+    "mean_lap": null,
+    "lap_times": [],
+    "peak_actual": 3.6718431566296386,
+    "peak_command": 4.072555065155029,
+    "parameters": {
+      "max_speed": "6.0",
+      "max_lat_acc": "9.5",
+      "replan_speed": "true",
+      "max_acceleration": "6.0",
+      "max_braking": "5.0",
+      "samples": "256",
+      "horizon": "32",
+      "map_yaml": "$(find-pkg-prefix stack_master)/../../stack_master/maps/$(var map_name)/$(var map_name).yaml"
+    },
+    "min_command_speed": 0.0,
+    "min_actual_speed": 0.0,
+    "negative_command_samples": 0,
+    "reverse_motion_samples": 0
+  }
+]
+최종 선택 및 한계
+현재 코드는 이전 속도 설정(max_speed6, max_lat_acc9.5, acceleration6, braking5, horizon32, samples256)에 후진 복구 제거 및 최종 음수 명령 방지만 남긴 버전이다.
+이번 목표 중 후진 금지 코드 적용은 완료했으나, 랩타임 대폭 단축 및 전진만으로 안정적 완주는 달성하지 못했다.
+현재 동일 설정의 forward_v9_restore 시험은 충돌0/음수명령0/실제후진0이지만 첫 랩 완료 전 정차했다. 따라서 무충돌 완주 검증 설정이라고 부르면 안 된다.
+완만한 구간 가속, GT 상태 입력, 전진 탈출, 후보 구성, 서보 모델 개선 실험은 충돌 또는 정차로 채택하지 않았다. 각 시험 source에 보관했고 현재 실행 코드에서 제거했다.
+forward_v3_escape의 정상 랩 평균19.4185초는 이후 충돌1회가 있는 실패 시험 결과다. 성공한 평균 랩타임으로 홍보하지 않는다.
+마지막 보수적 설정(forward_v10_conservative)도 1랩 뒤 정차하여 채택하지 않았다.
+다음 개선 과제는 단순 최고속도 상향보다 전진만으로 통과 가능한 궤적 확보 및 정차 직전 상태/경로/센서 동기 기록을 통한 원인 재현이다.
+
+최종 검사: 빌드, C++ 곡률/제동/정지/충돌, ROS 입력만료/NaN/후진금지 검사 통과. 전진탈출/서보 검사는 실험 버전에서만 수행했으며 해당 기능은 제외.
+작업 브랜치 controller_mppi_berlin. 커밋/push 없음.
+
+
+
+[2026-11-28 경로 기구학 검사] 정차 스냅샷 첫 경로각84.7도, 중심여유.195m/차체앞여유.110m 확인. 현재 위치에서는 차체 회피 불가, 0.5m 앞서 시작하는 가상 상태는 전진 경로 연결 가능. 학습 모델 유지, 경로 출력에 전진 방향 베지어 연결/곡률/차체 검사를 추가. 시뮬레이터 코드 해시 보관. 시험 전이며 성공 미확인.
+
+2026-11-28 최신 변경: 전진 가능한 경로와 차량 응답 모델의 결합
+조건: 후진 금지, 시뮬레이터 코드 변경 금지. 플래너/컨트롤러 수정.
+시뮬레이터 gym_bridge.py/base_classes.py/dynamic_models.py/f110_env.py 변경 전후 SHA256 일치 확인.
+
+관찰된 문제
+- 정차 스냅샷: 첫 경로 구간은 차체 기준84.7도 옆 방향. 중심 간격.195m이나 앞 차체 간격.110m.
+- 차량 방향/회전 반경을 무시한 점 경로는 통과 가능해 보여도 차체 전체가 따라가기 어려움.
+- 같은 자세로0.5m 앞서 회피하는 가상 상태에서는 전진 가능한 연결이 존재함.
+- 후보 예측 후 실제 출력 속도만 낮추는 처리 및 속도 서보 순간응답 역산도 예측 오차 원인 후보.
+
+수정 파일/해결 접근
+1. mppi_planner/kinematic_path.py (추가)
+   시작 접선을 차량 전방으로 고정한3차Bezier 경로 연결. 곡률<=1.20[1/m] 검사.
+   차체 앞뒤(-.29~+.4351m) 여러 점의 연속 간격 검사로 폭과 회전 중 차체 움직임을 반영.
+   중심점만 검사하던 방식 보완. 좁은 상태는 기존 여유보다 악화시키지 않는 제한된 연결만 고려.
+2. mppi_planner/forward_lattice.py (추가)
+   기존 경로를 연결할 수 없으면 전진 전용 곡률 후보(-1.2~+1.2)를 공간에서 탐색.
+   직선/원호 후보와 차체 전체 지도·라이다 충돌 검사를 사용. 시간예산.10s, 부분 경로도 제한적으로 허용.
+   기준 경로 점 간격에 따른 비용 편차를 줄이도록 .10m 간격으로 보간해 비용 계산.
+3. mppi_planner/path_guard.py
+   학습 모델의 경로·후보와 기존A* 대체 경로에 위 검사를 적용. 필요 시 전진 곡선 탐색으로 대체.
+   학습 모델/체크포인트는 재학습·교체하지 않음. 플래너 출력 후처리와 대체 탐색은 변경됨.
+   짧은 경로 캐시로 급격한 변화를 완화. 통과 경로가 없으면 명시적0속도 유지.
+4. controller_cpp/include/mppi_tracker.hpp
+   곡률/추종/조향 속도 제한을 샘플 예측과 평균 후보 재검증에도 적용. 출력 후 따로 속도를 자르지 않음.
+   시뮬레이터10ms 속도 서보를 제어 주기 전체에서 역산: K_eff=(1-product(1-k_i*dt_i))/T.
+   command=v+a/K_eff. 정지 출발 첫kp와 음수 명령 없이 가능한 제동 한도 반영.
+   보수 여유 안쪽이면 기존 간격을 줄이지 않고 예측 끝에 여유를 회복하는 전진 후보만 허용.
+5. controller_cpp/launch/mppi_controller_launch.xml
+   시험별 속도/횡가속도/가감속/예측 구간 설정. 후진 복구 파라미터 없음.
+   위치/속도/요레이트는GT(/car_state/pose, /car_state/odom_GT)를 사용. 새 측위 구현 없음.
+   GT odometry의 linear.y는0이므로 미끄럼각은 pose 이동 방향과 차체 방향 차이를 필터링해 추정.
+6. controller_cpp/src/mppi_controller_node.cpp
+   odom_topic/estimate_slip_from_pose 파라미터 추가. GT 속도·요레이트와 위치 기반 미끄럼각을 사용.
+   모든 출력 속도를0 이상으로 제한. 후진 복구 없음. 입력 만료/유효하지 않은 입력은 정지.
+   clearance_speed_gain 추가 시험은 정차 문제로 채택하지 않음(최종0, 비활성).
+
+현재 launch
+<launch>
+  <arg name="max_speed" default="6.0"/>
+  <arg name="map_name" default="berlin"/>
+  <node pkg="controller_cpp" exec="mppi_controller_node" name="mppi_controller" output="screen">
+    <param name="max_speed" value="$(var max_speed)"/>
+    <param name="max_lat_acc" value="6.0"/>
+    <param name="replan_speed" value="true"/>
+    <param name="max_acceleration" value="4.0"/>
+    <param name="max_braking" value="4.0"/>
+    <param name="samples" value="256"/>
+    <param name="clearance_speed_gain" value="0.0"/>
+    <param name="path_weight" value="30.0"/>
+    <param name="heading_weight" value="3.0"/>
+    <param name="odom_topic" value="/car_state/odom_GT"/>
+    <param name="estimate_slip_from_pose" value="true"/>
+    <param name="horizon" value="40"/>
+    <param name="map_yaml" value="$(find-pkg-prefix stack_master)/../../stack_master/maps/$(var map_name)/$(var map_name).yaml"/>
+  </node>
+</launch>
+
+실험 결과
+[
+  {
+    "version": "kinematic_v1",
+    "status": "stalled",
+    "laps": 1,
+    "collisions": 0,
+    "mean_lap": null,
+    "lap_times": [],
+    "peak_actual": 4.732257838201946,
+    "peak_command": 5.932921886444092,
+    "parameters": {
+      "max_speed": "6.0",
+      "max_lat_acc": "9.5",
+      "replan_speed": "true",
+      "max_acceleration": "6.0",
+      "max_braking": "5.0",
+      "samples": "256",
+      "horizon": "32",
+      "map_yaml": "$(find-pkg-prefix stack_master)/../../stack_master/maps/$(var map_name)/$(var map_name).yaml"
+    },
+    "min_command_speed": 0.0,
+    "min_actual_speed": 0.0,
+    "negative_command_samples": 0,
+    "reverse_motion_samples": 0
+  },
+  {
+    "version": "kinematic_v2_lattice",
+    "status": "stalled",
+    "laps": 3,
+    "collisions": 0,
+    "mean_lap": 21.261499999999998,
+    "lap_times": [
+      20.369,
+      22.154
+    ],
+    "peak_actual": 3.698766691184674,
+    "peak_command": 4.206099033355713,
+    "parameters": {
+      "max_speed": "6.0",
+      "max_lat_acc": "6.0",
+      "replan_speed": "true",
+      "max_acceleration": "4.0",
+      "max_braking": "4.0",
+      "samples": "256",
+      "horizon": "40",
+      "map_yaml": "$(find-pkg-prefix stack_master)/../../stack_master/maps/$(var map_name)/$(var map_name).yaml"
+    },
+    "min_command_speed": 0.0,
+    "min_actual_speed": 0.0,
+    "negative_command_samples": 0,
+    "reverse_motion_samples": 0
+  },
+  {
+    "version": "kinematic_v3_servo",
+    "status": "stalled",
+    "laps": 4,
+    "collisions": 0,
+    "mean_lap": 19.731666666666666,
+    "lap_times": [
+      19.52,
+      18.74,
+      20.935
+    ],
+    "peak_actual": 4.1812704135279635,
+    "peak_command": 4.499419212341309,
+    "parameters": {
+      "max_speed": "6.0",
+      "max_lat_acc": "6.0",
+      "replan_speed": "true",
+      "max_acceleration": "4.0",
+      "max_braking": "4.0",
+      "samples": "256",
+      "horizon": "40",
+      "map_yaml": "$(find-pkg-prefix stack_master)/../../stack_master/maps/$(var map_name)/$(var map_name).yaml"
+    },
+    "min_command_speed": 0.0,
+    "min_actual_speed": 0.0,
+    "negative_command_samples": 0,
+    "reverse_motion_samples": 0
+  },
+  {
+    "version": "kinematic_v4_clearance",
+    "status": "stalled",
+    "laps": 0,
+    "collisions": 0,
+    "mean_lap": null,
+    "lap_times": [],
+    "peak_actual": 3.505300137251732,
+    "peak_command": 3.6385130882263184,
+    "parameters": {
+      "max_speed": "6.0",
+      "max_lat_acc": "6.0",
+      "replan_speed": "true",
+      "max_acceleration": "4.0",
+      "max_braking": "4.0",
+      "samples": "256",
+      "clearance_speed_gain": "5.0",
+      "path_weight": "50.0",
+      "heading_weight": "10.0",
+      "horizon": "40",
+      "map_yaml": "$(find-pkg-prefix stack_master)/../../stack_master/maps/$(var map_name)/$(var map_name).yaml"
+    },
+    "min_command_speed": 0.0,
+    "min_actual_speed": 0.0,
+    "negative_command_samples": 0,
+    "reverse_motion_samples": 0
+  },
+  {
+    "version": "kinematic_v5_gt",
+    "status": "completed",
+    "laps": 5,
+    "collisions": 0,
+    "mean_lap": 20.436999999999998,
+    "lap_times": [
+      22.433,
+      20.632,
+      18.03,
+      20.653
+    ],
+    "peak_actual": 4.20333000655303,
+    "peak_command": 4.449398040771484,
+    "parameters": {
+      "max_speed": "6.0",
+      "max_lat_acc": "6.0",
+      "replan_speed": "true",
+      "max_acceleration": "4.0",
+      "max_braking": "4.0",
+      "samples": "256",
+      "clearance_speed_gain": "0.0",
+      "path_weight": "30.0",
+      "heading_weight": "3.0",
+      "odom_topic": "/car_state/odom_GT",
+      "estimate_slip_from_pose": "true",
+      "horizon": "40",
+      "map_yaml": "$(find-pkg-prefix stack_master)/../../stack_master/maps/$(var map_name)/$(var map_name).yaml"
+    },
+    "min_command_speed": 0.0,
+    "min_actual_speed": 0.0,
+    "negative_command_samples": 0,
+    "reverse_motion_samples": 0
+  },
+  {
+    "version": "kinematic_v6_lat8",
+    "status": "stalled",
+    "laps": 4,
+    "collisions": 0,
+    "mean_lap": 16.998,
+    "lap_times": [
+      15.77,
+      19.074,
+      16.15
+    ],
+    "peak_actual": 4.227723944115478,
+    "peak_command": 4.471008777618408,
+    "parameters": {
+      "max_speed": "6.0",
+      "max_lat_acc": "8.0",
+      "replan_speed": "true",
+      "max_acceleration": "4.0",
+      "max_braking": "4.0",
+      "samples": "256",
+      "clearance_speed_gain": "0.0",
+      "path_weight": "30.0",
+      "heading_weight": "3.0",
+      "odom_topic": "/car_state/odom_GT",
+      "estimate_slip_from_pose": "true",
+      "horizon": "40",
+      "map_yaml": "$(find-pkg-prefix stack_master)/../../stack_master/maps/$(var map_name)/$(var map_name).yaml"
+    },
+    "min_command_speed": 0.0,
+    "min_actual_speed": 0.0,
+    "negative_command_samples": 0,
+    "reverse_motion_samples": 0
+  },
+  {
+    "version": "kinematic_v7_lat7",
+    "status": "collision",
+    "laps": 2,
+    "collisions": 1,
+    "mean_lap": 25.285,
+    "lap_times": [
+      25.285
+    ],
+    "peak_actual": 3.8334180602463426,
+    "peak_command": 4.016211032867432,
+    "parameters": {
+      "max_speed": "6.0",
+      "max_lat_acc": "7.0",
+      "replan_speed": "true",
+      "max_acceleration": "4.0",
+      "max_braking": "4.0",
+      "samples": "256",
+      "clearance_speed_gain": "0.0",
+      "path_weight": "30.0",
+      "heading_weight": "3.0",
+      "odom_topic": "/car_state/odom_GT",
+      "estimate_slip_from_pose": "true",
+      "horizon": "40",
+      "map_yaml": "$(find-pkg-prefix stack_master)/../../stack_master/maps/$(var map_name)/$(var map_name).yaml"
+    },
+    "min_command_speed": 0.0,
+    "min_actual_speed": 0.0,
+    "negative_command_samples": 0,
+    "reverse_motion_samples": 0
+  }
+]
+최종 선택 및 한계
+2026-11-28: 직접 실행용 기본값을 kinematic_v5_gt의 설정으로 복구.
+max_speed=6.0m/s, max_lat_acc=6.0m/s², acceleration=4.0m/s², braking=4.0m/s²,
+horizon=40, samples=256, replan_speed=true, odom_topic=/car_state/odom_GT,
+estimate_slip_from_pose=true, clearance_speed_gain=0, path_weight=30, heading_weight=3.
+5랩 완주. 충돌0, 음수 속도 명령0, 측정된 후진 샘플0.
+첫 scored lap을 제외한4개 랩:22.433 /20.632 /18.030 /20.653초.
+평균20.437초, 최단18.030초. 반복 시험으로 일반적인 성공률을 확인한 것은 아님.
+횡가속도8 시험은4랩 후 정차(정상 랩 평균16.998초), 7 시험은 장애물 충돌1회로 실패.
+따라서7과8은 최종 실행 기본값으로 채택하지 않음. 안정적인10초대 평균 달성은 아직 미완료.
+이미지 misys:forza_full, 수정/실험 컨테이너 cool_gould, 실행 디렉터리 /home/misys/team_pp_test.
+driving_sim(misys:driving_v2)은 별도 컨테이너. 이번 변경을 그곳에 복사하지 않음.
+호스트 driving_project_team과 cool_gould의 해당 소스 일치는 패키징 시 해시 검사.
+커밋/푸시하지 않음.
+
+직접 실행 방법
+2026-11-28 / Berlin / MPPI planner + C++ MPPI controller
+도커 이미지: misys:forza_full
+작업 컨테이너: cool_gould
+실행 코드: /home/misys/team_pp_test
+기본 ROS 스택: /home/misys/forza_ws/race_stack
+호스트 저장소: /home/cyj/document/ssu/misys/driving_project_team
+브랜치: controller_mppi_berlin
+이미지 자체에 docker commit한 것이 아니라 컨테이너와 호스트 작업 파일을 수정함.
+다른 컨테이너 driving_sim(misys:driving_v2)에 자동 반영되지 않음.
+
+WSL Ubuntu 터미널에서 한 번 실행:
+docker start cool_gould
+
+터미널4개를 열고 각 터미널에서 아래 공통 명령 실행:
+docker exec -it -u misys cool_gould bash
+source /opt/ros/humble/setup.bash
+source /home/misys/forza_ws/race_stack/install/setup.bash
+source /home/misys/team_pp_test/install/local_setup.bash
+export ROS_DOMAIN_ID=89
+export ROS_LOCALHOST_ONLY=1
+
+ROS_DOMAIN_ID=89는 다른 기본 도메인 주행과 토픽을 분리하기 위한 값.
+동일 명령 세트는 한 번만 실행. 이 도메인에서 자동 시험을 실행할 때 수동 주행은 종료할 것.
+
+터미널1 (시뮬레이터/RViz/GT 위치):
+ros2 launch stack_master base_system_launch.xml map_name:=berlin pose_source:=gt
+
+터미널2 (장애물/랩 기록; 터미널1 준비 후):
+ros2 launch race_manager race_manager_launch.xml map_name:=berlin seed:=2026 num_obstacles:=9 plot:=true
+
+터미널3 (플래너):
+python3 /home/misys/team_pp_test/mppi_planner/ros_node.py --cpp-pp --race-stack /home/misys/team_pp_test --samples 0
+
+터미널4 (컨트롤러; 앞의 노드 준비 후):
+ros2 launch controller_cpp mppi_controller_launch.xml map_name:=berlin
+
+--cpp-pp는 기존 이름을 유지한 경로 전달 옵션. 실제 조향/속도 명령은 터미널4의 C++ MPPI가 계산.
+기존 head_to_head_launch나 다른 /drive 컨트롤러를 이 도메인에서 추가로 실행하지 않음.
+최고속도 상한6m/s, 횡가속도 상한6m/s². 실제 속도는 경로 곡률/제동/추종/충돌 검사에 따라 낮아짐.
+후진 명령 없음. 위치/속도/요레이트 GT, 미끄럼각은 pose 이동 방향으로 추정.
+정지할 때 터미널4→3→2→1 순서로 Ctrl+C.
+검증 결과: 5랩 완주, 충돌0, 후진0. 첫 scored lap 제외 평균20.437초/최단18.030초.
+자동 시험은 시작 자세를 기준경로 첫 점으로 초기화하므로 수동 시작 상태에 따라 기록이 달라질 수 있음.
+
+
+시험 조건: Berlin/GT/seed2026/장애물9개 요청. 실제 개수는 배치 여건에 따라 달라짐.
+평균은 첫 scored lap 제외 및 충돌/무효 랩 제외. 실패 시험의 정상 랩 평균을 성공한 완주 평균으로 해석하지 않음.
+검사: 경로 시작방향/곡률/차체 벽 거부/후방 경로 거부, 전진 탐색 목표 도달/벽 거부.
+C++ 및 ROS 정지/명시적0/NaN/입력 만료/음수 명령 방지 검사. 실험 원본 source 및 telemetry 보관.
+작업 브랜치 controller_mppi_berlin. 커밋/push 없음.
+------------------------------------------------------------------

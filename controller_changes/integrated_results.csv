@@ -1,0 +1,7 @@
+version,status,laps,collision_count,mean_lap_excluding_first,lap_times,recoveries
+integrated_guard_v1,stalled,1,0,,[],0
+integrated_guard_v2,stalled,0,0,,[],0
+integrated_guard_v3,stalled,0,0,,[],0
+integrated_guard_v4,stalled,0,0,,[],0
+integrated_guard_v5,stalled,0,0,,[],0
+integrated_guard_v6,timeout,2,0,61.4,[61.4],0

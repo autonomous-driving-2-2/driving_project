@@ -73,5 +73,16 @@ sim:
     max_range: 30.0
 track:
   race_stack: /home/misys/forza_ws/race_stack
-  map_name: hyhall12
+  map_name: berlin
   raceline_key: global_traj_wpnts_iqp
+
+# Validated path speed envelope; independent of learned policy speeds.
+tracking_speed:
+  max_speed: 3.0
+  max_lat_acc: 3.0
+  braking: 2.0
+  acceleration: 2.0
+  reaction_time: 0.20
+  braking_margin: 0.15
+  curvature_window: 0.35
+  spacing: 0.20

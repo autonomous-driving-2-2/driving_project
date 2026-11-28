@@ -114,6 +114,44 @@ ros2 launch controller_cpp controller_launch.xml mode:=PP racecar_version:=NUC2 
 RViz에서 **Add → By topic → /mppi_planner/markers → MarkerArray**를 선택하면 `plan`에 MPPI의 최종 경로가 표시됩니다.
 
 
+## Berlin + C++ MPPI 컨트롤러
+
+이 브랜치는 학습 모델의 경로에 차량 방향·회전 반경·차체 충돌 검사를 적용하고,
+필요하면 전진 전용 경로 탐색으로 대체합니다. C++ MPPI가 경로 곡률과 제동 거리를 보고
+속도를 재계산하며, 음수 속도 명령을 내보내지 않습니다. 기존 학습 체크포인트는 유지합니다.
+
+`race_stack/`은 별도 저장소이므로 새 컨트롤러는 `patches/controller_mppi.patch`로 공유합니다.
+Berlin 지도와 기준경로는 `maps/berlin/`에 포함했습니다. 팀 저장소 루트에서 최초 한 번 적용합니다.
+패치 기준은 `race_stack` 커밋 `bfba899`이며, 기존 C++ PP 패치와 별도로 적용할 수 있습니다.
+
+```bash
+git -C race_stack apply --check ../patches/controller_mppi.patch
+git -C race_stack apply ../patches/controller_mppi.patch
+cp -a maps/berlin race_stack/stack_master/maps/
+source /opt/ros/humble/setup.bash
+source race_stack/install/setup.bash
+cd race_stack
+colcon build --packages-select controller_cpp stack_master --symlink-install
+source install/setup.bash
+```
+
+PNG 지도 로딩을 위해 `libpng-dev`가 필요합니다. 이미 패치가 적용돼 있다면
+`git -C race_stack apply --reverse --check ../patches/controller_mppi.patch`로 확인하고 다시 적용하지 않습니다.
+
+실제 테스트 컨테이너(`cool_gould`, 이미지 `misys:forza_full`)의 **터미널 4개 실행 방법**은
+[controller_changes/RUN_COMMANDS.txt](controller_changes/RUN_COMMANDS.txt)에 있습니다.
+다른 설치에서는 해당 파일의 컨테이너 이름과 `/home/misys/team_pp_test` 경로를 자신의 환경에 맞춥니다.
+`--cpp-pp`는 경로를 외부 컨트롤러로 전달하는 기존 옵션 이름이며, 이 모드의 실제 제어기는 C++ MPPI입니다.
+
+선택 설정은 최고속도 상한 6 m/s, 횡가속도 상한 6 m/s²이며, 컨트롤러는 GT 위치·속도·요레이트를 사용합니다.
+Berlin, seed 2026, 장애물 9개 요청 조건에서 5랩 완주/충돌 0/후진 0을 확인했습니다.
+첫 scored lap을 제외한 평균은 20.437초, 최단은 18.030초입니다.
+횡가속도 7 및 8 시험은 각각 충돌과 정차로 실패해 채택하지 않았습니다. 안정적인 평균 10초대는 아직 미달성입니다.
+
+수정 이유와 한계는 [변경 기록](controller_changes/CHANGELOG.txt), 시험별 설정과 결과는
+[실험 요약](controller_changes/kinematic_results.json)을 참고하세요.
+원본 로그·텔레메트리·시험별 소스 복제본은 로컬 `controller_changes/results/`에 보관하며 Git에서는 제외합니다.
+
 ## 작업 규칙
 
 - `main`에 직접 push하지 않습니다. 브랜치에서 작업한 뒤 Pull Request를 올려 merge합니다.

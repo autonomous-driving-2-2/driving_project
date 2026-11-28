@@ -1,0 +1,43 @@
+2026-11-28 / Berlin / MPPI planner + C++ MPPI controller
+도커 이미지: misys:forza_full
+작업 컨테이너: cool_gould
+실행 코드: /home/misys/team_pp_test
+기본 ROS 스택: /home/misys/forza_ws/race_stack
+호스트 저장소: /home/cyj/document/ssu/misys/driving_project_team
+브랜치: controller_mppi_berlin
+이미지 자체에 docker commit한 것이 아니라 컨테이너와 호스트 작업 파일을 수정함.
+다른 컨테이너 driving_sim(misys:driving_v2)에 자동 반영되지 않음.
+
+WSL Ubuntu 터미널에서 한 번 실행:
+docker start cool_gould
+
+터미널4개를 열고 각 터미널에서 아래 공통 명령 실행:
+docker exec -it -u misys cool_gould bash
+source /opt/ros/humble/setup.bash
+source /home/misys/forza_ws/race_stack/install/setup.bash
+source /home/misys/team_pp_test/install/local_setup.bash
+export ROS_DOMAIN_ID=89
+export ROS_LOCALHOST_ONLY=1
+
+ROS_DOMAIN_ID=89는 다른 기본 도메인 주행과 토픽을 분리하기 위한 값.
+동일 명령 세트는 한 번만 실행. 이 도메인에서 자동 시험을 실행할 때 수동 주행은 종료할 것.
+
+터미널1 (시뮬레이터/RViz/GT 위치):
+ros2 launch stack_master base_system_launch.xml map_name:=berlin pose_source:=gt
+
+터미널2 (장애물/랩 기록; 터미널1 준비 후):
+ros2 launch race_manager race_manager_launch.xml map_name:=berlin seed:=2026 num_obstacles:=9 plot:=true
+
+터미널3 (플래너):
+python3 /home/misys/team_pp_test/mppi_planner/ros_node.py --cpp-pp --race-stack /home/misys/team_pp_test --samples 0
+
+터미널4 (컨트롤러; 앞의 노드 준비 후):
+ros2 launch controller_cpp mppi_controller_launch.xml map_name:=berlin
+
+--cpp-pp는 기존 이름을 유지한 경로 전달 옵션. 실제 조향/속도 명령은 터미널4의 C++ MPPI가 계산.
+기존 head_to_head_launch나 다른 /drive 컨트롤러를 이 도메인에서 추가로 실행하지 않음.
+최고속도 상한6m/s, 횡가속도 상한6m/s². 실제 속도는 경로 곡률/제동/추종/충돌 검사에 따라 낮아짐.
+후진 명령 없음. 위치/속도/요레이트 GT, 미끄럼각은 pose 이동 방향으로 추정.
+정지할 때 터미널4→3→2→1 순서로 Ctrl+C.
+검증 결과: 5랩 완주, 충돌0, 후진0. 첫 scored lap 제외 평균20.437초/최단18.030초.
+자동 시험은 시작 자세를 기준경로 첫 점으로 초기화하므로 수동 시작 상태에 따라 기록이 달라질 수 있음.

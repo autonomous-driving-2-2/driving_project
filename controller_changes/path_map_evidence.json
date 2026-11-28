@@ -1,0 +1,15 @@
+{
+  "sample_spacing_m": 0.02,
+  "samples": 251,
+  "occupied_samples": 29,
+  "first_occupied": {
+    "x": -0.8880960928858058,
+    "y": -2.2913312541563235,
+    "arc_distance": 0.9264395711959388
+  },
+  "occupied_waypoint_indices": [
+    3,
+    4
+  ],
+  "note": "Raw PNG occupancy, not inflated controller clearance; saved stopped snapshot, not all planner outputs."
+}

@@ -12,6 +12,7 @@ from environment import World, cost_ctx, model_inputs, stack_obs
 from model import PolarPathPolicy
 from mppi_sampling import FEATURES, PathCost, polar_to_xy, sample_and_average
 from pure_pursuit import PPParams, PurePursuit
+from path_guard import PathGuard
 
 ROOT = Path(__file__).resolve().parent
 
@@ -41,7 +42,10 @@ class Planner:
         self.last = {"mean": mean[0], "samples": None if samples is None else samples[0],
                      "weights": None if w is None else w[0]}
         th, v = path[0, :, 0], path[0, :, 1]
-        return polar_to_xy(th, self.cost.radii).numpy(), v.numpy()
+        xy, speeds = polar_to_xy(th, self.cost.radii).numpy(), v.numpy()
+        if getattr(self, "guard", None) is not None:
+            xy, speeds = self.guard.select(xy, speeds, self.last["samples"], self.last["weights"], obs)
+        return xy, speeds
 
 
 def act(planner: Planner, pp: PurePursuit, obs: dict):
@@ -81,5 +85,7 @@ def load(config: str | Path = ROOT / "config.yaml", checkpoint: str | Path = ROO
     model.eval()
     log_lam = torch.as_tensor(sd.get("log_lam", math.log(cc.get("lam", 1.0)))).detach().clone()
     planner = Planner(model, cost, log_lam, pc["K_eval"], sigma_min=pc.get("sigma_min"), noise=pc.get("noise", "iid"))
+    planner.guard = PathGuard(world, cfg.get("tracking_speed", {}))
+    planner.guard.world_radii = radii
     pp = PurePursuit(PPParams(**cfg["pp"]))
     return world, planner, pp, cfg
