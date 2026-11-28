@@ -143,10 +143,35 @@ PNG 지도 로딩을 위해 `libpng-dev`가 필요합니다. 이미 패치가 �
 다른 설치에서는 해당 파일의 컨테이너 이름과 `/home/misys/team_pp_test` 경로를 자신의 환경에 맞춥니다.
 `--cpp-pp`는 경로를 외부 컨트롤러로 전달하는 기존 옵션 이름이며, 이 모드의 실제 제어기는 C++ MPPI입니다.
 
-선택 설정은 최고속도 상한 6 m/s, 횡가속도 상한 6 m/s²이며, 컨트롤러는 GT 위치·속도·요레이트를 사용합니다.
-Berlin, seed 2026, 장애물 9개 요청 조건에서 5랩 완주/충돌 0/후진 0을 확인했습니다.
-첫 scored lap을 제외한 평균은 20.437초, 최단은 18.030초입니다.
-횡가속도 7 및 8 시험은 각각 충돌과 정차로 실패해 채택하지 않았습니다. 안정적인 평균 10초대는 아직 미달성입니다.
+### 레이스라인 기반 회피 제어기 (#9)
+
+C++ MPPI가 학습 플래너의 짧은 경로 대신 전역 레이스라인(`/global_waypoints`)을 직접 따라갑니다.
+장애물이 레이스라인을 막을 때만 라이다·맵으로 15 m 앞까지 횡방향 회피 경로를 만듭니다
+(`raceline_avoider.hpp`, 동적계획법). 회피 경로를 찾지 못한 상태가 1.5초 이어지면 학습 플래너 경로로 넘어갑니다.
+
+- 장애물 없는 구간은 레이스라인 그대로 → 직선 좌우 흔들림 제거
+- 차폭 반영 충돌 반경 0.17 m (시뮬레이터 차폭 0.31 m)
+- 라이다 사각지대 대비: 벽이 아닌 스캔 점을 맵 좌표로 3초 기억
+- 스캔과 같은 시각의 자세로 장애물 좌표 변환
+- 정확한 유클리드 거리변환으로 벽 거리 계산 (좁은 강제 통과 구간 인식)
+- 회피 경로의 곡률·차체 방향 검사, 막힌 틈 앞에서 감속
+- 충돌 위험 시 여유가 큰 쪽으로 조향하며 제동, 후진 명령 없음
+
+기본 설정(`mppi_controller_launch.xml`): 최고속도 8 m/s, 횡가속도 7.5 m/s², 가속 7 m/s², 제동 6 m/s², 조향 속도 3 rad/s.
+
+검증(Berlin, 장애물 9개 요청, seed 2026·7·42·100·5, 각 130초): 충돌 0, 첫 랩 제외 30랩 평균 15.36초,
+최단 11.75초 (기존 20~25초). 좁은 연속 장애물 구간에서 가끔 정차해 시간을 잃는 문제가 남아 있습니다
+(seed 2026 한 랩 39.8초, seed 5 마지막 랩 정차). 최고속도 9 m/s·횡가속도 8은 정차가 늘어 채택하지 않았습니다.
+
+이전 버전 패치를 이미 적용했다면 아래처럼 되돌린 뒤 새 패치를 적용합니다.
+
+```bash
+cd race_stack
+git checkout bfba899 -- controller_cpp/CMakeLists.txt controller_cpp/package.xml
+rm -f controller_cpp/include/mppi_tracker.hpp controller_cpp/include/clearance_grid.hpp \
+      controller_cpp/src/mppi_controller_node.cpp controller_cpp/launch/mppi_controller_launch.xml
+git apply ../patches/controller_mppi.patch
+```
 
 수정 이유와 한계는 [변경 기록](controller_changes/CHANGELOG.txt), 시험별 설정과 결과는
 [실험 요약](controller_changes/kinematic_results.json)을 참고하세요.
