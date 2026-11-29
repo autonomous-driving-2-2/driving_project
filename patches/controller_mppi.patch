@@ -184,10 +184,10 @@ index 0000000..7bbd226
 +}  // namespace tracking
 diff --git a/controller_cpp/include/mppi_tracker.hpp b/controller_cpp/include/mppi_tracker.hpp
 new file mode 100644
-index 0000000..cb9c5ae
+index 0000000..a9af514
 --- /dev/null
 +++ b/controller_cpp/include/mppi_tracker.hpp
-@@ -0,0 +1,524 @@
+@@ -0,0 +1,529 @@
 +#pragma once
 +#include <algorithm>
 +#include <array>
@@ -216,6 +216,7 @@ index 0000000..cb9c5ae
 +  double clearance_speed_gain{0.0};
 +  bool rect_footprint{false};
 +  double footprint_margin{0.05}, footprint_margin_speed{0.04};
++  double footprint_lateral_speed{0.01};
 +  double precision_speed{1.0};
 +  bool precision_walls{true};
 +};
@@ -610,7 +611,7 @@ index 0000000..cb9c5ae
 +  }
 +  double distance(const State& state,const std::vector<Point>& obstacles,bool use_map=true) const {
 +    double nearest=100.0;
-+    const bool rect_walls=precision_ && p_.precision_walls;
++    const bool rect_walls=(precision_ && p_.precision_walls) || p_.rect_footprint;
 +    if (map_ && use_map && rect_walls) {
 +      // Precision mode: walls against the body rectangle's perimeter (same
 +      // centre-line-equivalent scale: 0.155 + wall distance).
@@ -657,6 +658,10 @@ index 0000000..cb9c5ae
 +    }
 +    double result=std::sqrt(nearest);
 +    if (rect && rect_best<1e8) result=std::min(result,0.155+std::sqrt(rect_best));
++    // Speed-dependent lateral margin for the exact rectangle: tight at
++    // walking pace (narrow staggered passages are ~2 cm per side), wider
++    // as speed grows (+1 cm per m/s), so the tracker slows to fit.
++    if (rect) result-=p_.footprint_lateral_speed*std::max(0.0,state.speed);
 +    return result;
 +  }
 +  double stage_cost(const State& state,const std::vector<Waypoint>& path,
@@ -1266,10 +1271,10 @@ index 0f5db12..ff17a8a 100755
    <depend>nav_msgs</depend>
 diff --git a/controller_cpp/src/mppi_controller_node.cpp b/controller_cpp/src/mppi_controller_node.cpp
 new file mode 100644
-index 0000000..b55d2a1
+index 0000000..7134751
 --- /dev/null
 +++ b/controller_cpp/src/mppi_controller_node.cpp
-@@ -0,0 +1,518 @@
+@@ -0,0 +1,533 @@
 +#include "mppi_tracker.hpp"
 +#include "raceline_avoider.hpp"
 +#include "hybrid_astar.hpp"
@@ -1321,6 +1326,7 @@ index 0000000..b55d2a1
 +    precision_trigger_=declare_parameter("precision_trigger",5.0);
 +    settings_.footprint_margin=declare_parameter("footprint_margin",0.05);
 +    settings_.footprint_margin_speed=declare_parameter("footprint_margin_speed",0.04);
++    settings_.footprint_lateral_speed=declare_parameter("footprint_lateral_speed",0.01);
 +    timeout_=declare_parameter("input_timeout",0.5);
 +    const auto odom_topic=declare_parameter("odom_topic",std::string("/car_state/odom"));
 +    pose_slip_=declare_parameter("estimate_slip_from_pose",false);
@@ -1328,6 +1334,7 @@ index 0000000..b55d2a1
 +    dump_dir_=declare_parameter("dump_dir",std::string(""));
 +    log_period_ms_=declare_parameter("log_period_ms",1000);
 +    memory_seconds_=declare_parameter("obstacle_memory",3.0);
++    odom_pose_for_scan_=declare_parameter("odom_pose_for_scan",true);
 +    avoider_settings_.window=declare_parameter("raceline_window",15.0);
 +    avoider_settings_.speed_scale=declare_parameter("raceline_speed_scale",1.0);
 +    avoider_settings_.max_speed=settings_.max_speed;
@@ -1436,6 +1443,18 @@ index 0000000..b55d2a1
 +        if(!pose_slip_) slip_=std::atan2(message->twist.twist.linear.y,std::max(0.1,speed_));
 +        else if(speed_<0.5) slip_=0.0;
 +        odom_time_=Clock::now();
++        // Odometry that carries a map-frame pose shares the scan's time stamp
++        // (published by the simulator in the same step), unlike the slower
++        // pose topic (~19 ms off on average). Scan points projected with a
++        // pose that old landed 5-10 cm off: walls became phantom obstacles
++        // and blocked narrow staggered passages.
++        if (odom_pose_for_scan_ && message->header.frame_id=="map") {
++          const auto& q=message->pose.pose.orientation;
++          const double yaw=std::atan2(2*(q.w*q.z+q.x*q.y),1-2*(q.y*q.y+q.z*q.z));
++          pose_history_.push_back({rclcpp::Time(message->header.stamp).seconds(),
++                                   message->pose.pose.position.x,message->pose.pose.position.y,yaw});
++          if (pose_history_.size()>80) pose_history_.pop_front();
++        }
 +      });
 +    scan_sub_=create_subscription<sensor_msgs::msg::LaserScan>("/scan",rclcpp::SensorDataQoS(),
 +      [this](sensor_msgs::msg::LaserScan::ConstSharedPtr message) {
@@ -1757,6 +1776,7 @@ index 0000000..b55d2a1
 +  struct Memory { double x,y,time; };
 +  std::unordered_map<long,Memory> memory_;
 +  double memory_seconds_{3.0};
++  bool odom_pose_for_scan_{true};
 +  std::shared_ptr<const tracking::ClearanceGrid> grid_;
 +  std::deque<std::string> history_;
 +  int dumps_{0};
