@@ -729,10 +729,10 @@ index 0000000..a298bc8
 +}
 diff --git a/controller_cpp/include/raceline_avoider.hpp b/controller_cpp/include/raceline_avoider.hpp
 new file mode 100644
-index 0000000..f4c1c4b
+index 0000000..12daafd
 --- /dev/null
 +++ b/controller_cpp/include/raceline_avoider.hpp
-@@ -0,0 +1,478 @@
+@@ -0,0 +1,498 @@
 +#pragma once
 +// Raceline-relative lateral-offset search (dynamic programming over stations).
 +//
@@ -761,6 +761,7 @@ index 0000000..f4c1c4b
 +  bool total_curvature{true};   // bound raceline + offset curvature
 +  double w_merge{0.02};         // cost per (m/s^2)^2 of offset-induced lateral acceleration
 +  double detour_lateral_acc{0.0}; // speed limit from the detour's true curvature (0 = off)
++  double path_lateral_acc{0.0};   // geometric 0.5 m curvature limit on planned points (0 = off)
 +  double wall_margin{0.10};     // centre-to-bound minimum [m]
 +  double max_slope{0.40};       // |dd/ds| limit
 +  double hard_clearance{0.18};  // capsule clearance (sim half width 0.155) [m]
@@ -1163,6 +1164,25 @@ index 0000000..f4c1c4b
 +      if (k > 0) out.max_offset = std::max(out.max_offset, std::abs(d[k]));
 +      previous_.push_back({wrap_s(s0 + ahead), d[k]});
 +    }
++    // Geometric curvature of the planned points at 0.5 m spacing, limited
++    // at the car's own lateral-acceleration limit. On the plain raceline this
++    // equals the tracker's own bound (no extra slowdown); a short, sharp S of
++    // a detour, which the tracker's 0.8 m curvature window smooths away, is
++    // slowed to what the car can hold (it was planned at 12-14 m/s^2, seed 23).
++    if (p_.path_lateral_acc > 0 && out.path.size() >= 5) {
++      const int n = static_cast<int>(out.path.size());
++      std::vector<double> cap(n, 1e9);
++      for (int k = 2; k + 2 < n; ++k) {
++        const auto& a = out.path[k-2]; const auto& b = out.path[k]; const auto& c = out.path[k+2];
++        const double abx = b.x-a.x, aby = b.y-a.y, bcx = c.x-b.x, bcy = c.y-b.y;
++        const double den = std::hypot(abx, aby)*std::hypot(bcx, bcy)*std::hypot(c.x-a.x, c.y-a.y);
++        if (den < 1e-9) continue;
++        const double kappa = 2.0*std::abs(abx*bcy - aby*bcx)/den;
++        const double v = std::sqrt(p_.path_lateral_acc/std::max(kappa, 1e-3));
++        for (int q = k-2; q <= k+2; ++q) cap[q] = std::min(cap[q], v);
++      }
++      for (int k = 1; k < n; ++k) out.path[k].speed = std::min(out.path[k].speed, std::max(0.3, cap[k]));
++    }
 +    if (reached*p_.station < p_.min_length) out.path.clear();
 +    return out;
 +  }
@@ -1213,14 +1233,14 @@ index 0000000..f4c1c4b
 +}  // namespace tracking
 diff --git a/controller_cpp/launch/mppi_controller_launch.xml b/controller_cpp/launch/mppi_controller_launch.xml
 new file mode 100644
-index 0000000..5ed3d39
+index 0000000..74be3d7
 --- /dev/null
 +++ b/controller_cpp/launch/mppi_controller_launch.xml
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,74 @@
 +<launch>
-+  <arg name="max_speed" default="8.0"/>
++  <arg name="max_speed" default="8.5"/>
 +  <arg name="map_name" default="berlin"/>
-+  <arg name="max_lat_acc" default="7.5"/>
++  <arg name="max_lat_acc" default="7.75"/>
 +  <arg name="steer_rate" default="3.0"/>
 +  <arg name="collision_radius" default="0.17"/>
 +  <arg name="use_raceline" default="true"/>
@@ -1231,6 +1251,7 @@ index 0000000..5ed3d39
 +  <arg name="max_acceleration" default="7.0"/>
 +  <arg name="dump_dir" default=""/>
 +  <arg name="clearance_speed_base" default="2.2"/>
++  <arg name="profile_braking" default="6.0"/>
 +  <arg name="clearance_speed_gain_avoid" default="17.0"/>
 +  <arg name="raceline_curvature_window" default="0.8"/>
 +  <arg name="late_gain" default="6.0"/>
@@ -1270,6 +1291,7 @@ index 0000000..5ed3d39
 +    <param name="visibility_braking" value="$(var visibility_braking)"/>
 +    <param name="dump_dir" value="$(var dump_dir)"/>
 +    <param name="clearance_speed_base" value="$(var clearance_speed_base)"/>
++    <param name="profile_braking" value="$(var profile_braking)"/>
 +    <param name="clearance_speed_gain_avoid" value="$(var clearance_speed_gain_avoid)"/>
 +    <param name="raceline_curvature_window" value="$(var raceline_curvature_window)"/>
 +    <param name="late_gain" value="$(var late_gain)"/>
@@ -1303,10 +1325,10 @@ index 0f5db12..ff17a8a 100755
    <depend>nav_msgs</depend>
 diff --git a/controller_cpp/src/mppi_controller_node.cpp b/controller_cpp/src/mppi_controller_node.cpp
 new file mode 100644
-index 0000000..693ded0
+index 0000000..841614c
 --- /dev/null
 +++ b/controller_cpp/src/mppi_controller_node.cpp
-@@ -0,0 +1,553 @@
+@@ -0,0 +1,576 @@
 +#include "mppi_tracker.hpp"
 +#include "raceline_avoider.hpp"
 +#include "hybrid_astar.hpp"
@@ -1373,6 +1395,7 @@ index 0000000..693ded0
 +    avoider_settings_.window=declare_parameter("raceline_window",15.0);
 +    avoider_settings_.speed_scale=declare_parameter("raceline_speed_scale",1.0);
 +    avoider_settings_.max_speed=settings_.max_speed;
++    avoider_settings_.path_lateral_acc=declare_parameter("path_curvature_speed",false) ? settings_.lateral_acceleration : 0.0;
 +    avoider_settings_.hard_clearance=declare_parameter("avoid_hard_clearance",0.19);
 +    avoider_settings_.soft_clearance=declare_parameter("avoid_soft_clearance",0.50);
 +    avoider_settings_.wall_margin=declare_parameter("avoid_wall_margin",0.10);
@@ -1420,6 +1443,15 @@ index 0000000..693ded0
 +        settings_.clearance<settings_.collision_radius || !positive(settings_.steer_rate))
 +      throw std::invalid_argument("Invalid MPPI controller parameters");
 +    tracker_=std::make_unique<tracking::MppiTracker>(settings_);
++    // Emergency re-solve with the car's real braking (sim a_max 9.51 m/s^2):
++    // the planning tracker assumes 6 m/s^2 and declared "no safe sample" in
++    // a situation where 9 m/s^2 had 28 (seed 100 collision). Used only when
++    // the normal solve finds nothing.
++    emergency_braking_=declare_parameter("emergency_braking",9.0);
++    {
++      auto es=settings_; es.braking=std::max(settings_.braking,emergency_braking_);
++      emergency_tracker_=std::make_unique<tracking::MppiTracker>(es);
++    }
 +    const auto map_file=declare_parameter("map_yaml",std::string(""));
 +    if (!map_file.empty()) load_map(map_file);
 +    drive_=create_publisher<ackermann_msgs::msg::AckermannDriveStamped>("/drive",10);
@@ -1598,6 +1630,7 @@ index 0000000..693ded0
 +      }
 +    grid->compute();
 +    tracker_->set_map(grid);
++    if (emergency_tracker_) emergency_tracker_->set_map(grid);
 +    grid_=grid;
 +    RCLCPP_INFO(get_logger(),"Static map clearance loaded: %s",filename.c_str());
 +  }
@@ -1698,6 +1731,16 @@ index 0000000..693ded0
 +      result=tracker_->solve(state,stop,obstacles_);
 +    } else result=raceline_mode ? tracker_->solve(state,plan.path,obstacles_,true,!plan.full)
 +                                : tracker_->solve(state,path_,obstacles_);
++    if (result.emergency && emergency_tracker_ && emergency_braking_>settings_.braking) {
++      emergency_tracker_->set_precision(tracker_->precision());
++      auto rescue=raceline_mode ? emergency_tracker_->solve(state,plan.path,obstacles_,true,!plan.full)
++                                : emergency_tracker_->solve(state,path_,obstacles_);
++      if (rescue.feasible) {
++        RCLCPP_WARN_THROTTLE(get_logger(),*get_clock(),500,
++          "[MPPI_CONTROL] emergency rescue with real braking: safe_samples=%d",rescue.feasible_samples);
++        result=rescue;
++      }
++    }
 +    const char* mode=hold ? "hold" : !raceline_mode ? "planner" : astar_used ? "astar" : tracker_->precision() ? "precise" : plan.guarded ? "guarded" :
 +                     plan.relaxed ? "relaxed" : (plan.max_offset>0.02 ? "avoid" : "raceline");
 +    if (raceline_mode) publish_reference(plan.path);
@@ -1812,6 +1855,8 @@ index 0000000..693ded0
 +  tracking::AvoiderSettings avoider_settings_;
 +  std::unique_ptr<tracking::RacelineAvoider> avoider_;
 +  bool use_raceline_{true};
++  std::unique_ptr<tracking::MppiTracker> emergency_tracker_;
++  double emergency_braking_{9.0};
 +  std::unique_ptr<tracking::HybridAStar> astar_;
 +  bool astar_enabled_{true};
 +  double astar_trigger_{6.0}, astar_speed_{1.5}, astar_ms_{0.0};
