@@ -21,7 +21,7 @@ import torch
 
 from environment import PlannerEnv, World, cost_ctx, model_inputs, stack_obs
 from gap_select import GapSelector
-from mppi_sampling import polar_to_xy, sample_and_average
+from mppi_sampling import polar_to_xy, sample_and_average, prepare_noise
 from pure_pursuit import PurePursuit
 
 from step_mppi.evaluation.metrics import LapRecord, summarize  # noqa: E402
@@ -45,6 +45,9 @@ class Planner:
                  noise: str = "iid", selector=None, device: str = "cpu"):
         self.model, self.cost, self.log_lam, self.K, self.noise = model, cost, log_lam, K, noise
         self.device = torch.device(device)   # model/cost 계산 장치 (관측 정규화·그룹 분류는 CPU)
+        # 새 샘플러 사전 준비는 양진우 담당. RNG와 기본 모드는 유지.
+        if isinstance(noise, dict):
+            prepare_noise(noise, cost.radii, self.device, cost.radii.dtype)
         if self.device.type != "cpu":
             self.model, self.cost = model.to(self.device), cost.to(self.device)
         self.selector = selector   # gap_select.GapSelector: 그룹별 가중평균 후 가장 좋은 그룹 (None = 전체 가중평균)

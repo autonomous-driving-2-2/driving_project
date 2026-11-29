@@ -257,7 +257,20 @@ class PathCost(nn.Module):
         return cost
 
 
-def sample_noise(shape, generator=None, kind: str = "iid", device=None, dtype=None) -> torch.Tensor:
+# prepare_noise 함수와 sample_noise의 spatial 분기는 양진우 담당. 기존 분기는 유지.
+def prepare_noise(config, radii, device=None, dtype=None):
+    if not isinstance(config, dict):
+        return None
+    import sys
+    from pathlib import Path
+    root = str(Path(__file__).resolve().parent.parent)
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from mppi_noise.sampling import prepare_noise as prepare
+    return prepare(config, radii, device, dtype)
+
+
+def sample_noise(shape, generator=None, kind="iid", device=None, dtype=None, radii=None) -> torch.Tensor:
     """표준 정규 노이즈 (B, K, n, 2).
 
     iid:    링마다 독립 → 가까운 링도 크게 흔들려 지그재그 샘플이 많음
@@ -266,6 +279,8 @@ def sample_noise(shape, generator=None, kind: str = "iid", device=None, dtype=No
     smooth_vshift: θ 는 smooth 그대로, 속도 v 만 (샘플마다 전 링 공통 이동 + smooth)/√2 ·√2 꼴
             v_i 표준편차 √(0.5 + 0.5·(i+1)/n) → 링1 ≈ 0.74 (smooth 는 0.32): PP 가 명령하는 가까운 링 속도도 탐색
     """
+    if isinstance(kind, dict):
+        return prepare_noise(kind, radii, device, dtype).sample(shape, generator, device, dtype)
     z = torch.randn(shape, generator=generator, device=device, dtype=dtype)
     if kind in ("smooth", "smooth_vshift"):
         z = z.cumsum(dim=-2) / shape[-2] ** 0.5
@@ -283,7 +298,8 @@ def sample_and_average(mean: torch.Tensor, var: torch.Tensor, K: int, ctx: dict,
     noise: "iid" | "smooth" (see sample_noise)
     returns: path (B, n_rings, 2), samples (B, K, n_rings, 2), costs (B, K), weights (B, K)
     """
-    eps = sample_noise((mean.shape[0], K, *mean.shape[1:]), generator, noise, mean.device, mean.dtype)
+    eps = sample_noise((mean.shape[0], K, *mean.shape[1:]), generator, noise, mean.device, mean.dtype,
+                       radii=getattr(cost_fn, "radii", None))
     samples = mean.unsqueeze(1) + var.sqrt().unsqueeze(1) * eps  # reparameterised: gradients reach mean/var
     costs = cost_fn(samples, ctx)
     weights = torch.softmax(-costs / lam, dim=1)

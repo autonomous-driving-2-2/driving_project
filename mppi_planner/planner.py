@@ -10,7 +10,7 @@ import yaml
 
 from environment import World, cost_ctx, model_inputs, stack_obs
 from model import PolarPathPolicy
-from mppi_sampling import FEATURES, PathCost, polar_to_xy, sample_and_average
+from mppi_sampling import FEATURES, PathCost, polar_to_xy, sample_and_average, prepare_noise
 from pure_pursuit import PPParams, PurePursuit
 
 ROOT = Path(__file__).resolve().parent
@@ -22,6 +22,9 @@ class Planner:
     def __init__(self, model, cost, log_lam, K: int, seed: int = 0, mode: str = "mppi", sigma_min=None,
                  noise: str = "iid", selector=None):
         self.model, self.cost, self.log_lam, self.K, self.noise = model, cost, log_lam, K, noise
+        # 새 샘플러 사전 준비는 양진우 담당. 제어 시작 전 계산하며 난수는 소비하지 않음.
+        if isinstance(noise, dict):
+            prepare_noise(noise, cost.radii, cost.radii.device, cost.radii.dtype)
         self.selector = selector   # gap_select.GapSelector: 그룹별 가중평균 후 가장 좋은 그룹 (None = 전체 가중평균)
         self.var_min = None if sigma_min is None else torch.tensor(sigma_min, dtype=torch.float32) ** 2
         self.mode = mode           # "mppi": K개 가중평균, "mean": 정책 평균만

@@ -298,7 +298,9 @@ def train(cfg: dict, run: Path):
             # MPPI 증류: 현재 평균 주변을 넓은 σ로 샘플링 → 경로 cost로 softmax 가중평균 (= 주행 때 MPPI 결과)
             # → 정책 평균/분산이 그 가중평균/가중분산을 따라가도록 회귀. 샘플링이 국소 최소점을 넘게 해 준다.
             with torch.no_grad():
-                eps = sample_noise((mean.shape[0], tc["K_train"], *mean.shape[1:]), gen, noise, device=dev)
+                # spatial sampler의 실제 링 반지름 전달은 양진우 담당.
+                eps = sample_noise((mean.shape[0], tc["K_train"], *mean.shape[1:]), gen, noise, device=dev,
+                                   radii=cost.radii)
                 eps[:, 0] = 0.0                                          # 현재 평균도 후보에 포함
                 s = mean.detach().unsqueeze(1) + var_explore.sqrt() * eps
                 costs = cost(s, ctx)

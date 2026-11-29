@@ -27,6 +27,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+import yaml
 
 import rclpy
 from ackermann_msgs.msg import AckermannDriveStamped
@@ -37,7 +38,7 @@ from sensor_msgs.msg import LaserScan
 from std_msgs.msg import ColorRGBA
 from visualization_msgs.msg import Marker, MarkerArray
 
-from mppi_sampling import polar_to_xy
+from mppi_sampling import polar_to_xy, prepare_noise
 from planner import act, load
 
 
@@ -107,6 +108,12 @@ class MppiPlannerNode:
         self.node = node
         torch.set_num_threads(a.threads)
         self.world, self.planner, self.pp, cfg = load(a.config, a.checkpoint, a.race_stack, a.pp)
+        # sampling-config 연결은 양진우 담당. 기존 모델·비용·제어기 설정은 변경하지 않음.
+        if a.sampling_config:
+            with open(a.sampling_config, encoding="utf-8") as stream:
+                sampling = yaml.safe_load(stream)
+            prepare_noise(sampling, self.planner.cost.radii, dtype=self.planner.cost.radii.dtype)
+            self.planner.noise = sampling
         if a.lam is not None:
             self.planner.log_lam = torch.tensor(math.log(a.lam))   # MPPI 온도 λ 덮어쓰기
         if a.K is not None:
@@ -312,6 +319,7 @@ def main():
     here = Path(__file__).resolve().parent
     ap.add_argument("--config", default=str(here / "config.yaml"))
     ap.add_argument("--checkpoint", default=str(here / "checkpoint.pt"))
+    ap.add_argument("--sampling-config", default=None, help="공간 노이즈 YAML 설정 (생략하면 기존 noise 그대로)")
     ap.add_argument("--race-stack", dest="race_stack", default=None,
                     help="race_stack 폴더 (기본: config.yaml 의 track.race_stack)")
     ap.add_argument("--pp", nargs="*", default=[], help="PP 파라미터 덮어쓰기 key=value (기본: 학습 설정 그대로)")
