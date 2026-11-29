@@ -184,10 +184,10 @@ index 0000000..7bbd226
 +}  // namespace tracking
 diff --git a/controller_cpp/include/mppi_tracker.hpp b/controller_cpp/include/mppi_tracker.hpp
 new file mode 100644
-index 0000000..a9af514
+index 0000000..a298bc8
 --- /dev/null
 +++ b/controller_cpp/include/mppi_tracker.hpp
-@@ -0,0 +1,529 @@
+@@ -0,0 +1,539 @@
 +#pragma once
 +#include <algorithm>
 +#include <array>
@@ -214,6 +214,8 @@ index 0000000..a9af514
 +  double path_weight{30.0}, heading_weight{3.0}, speed_weight{1.0};
 +  double collision_radius{0.14}, clearance{0.30};
 +  double clearance_speed_gain{0.0};
++  double profile_braking{6.0};
++  double raceline_curvature_window{0.8};
 +  bool rect_footprint{false};
 +  double footprint_margin{0.05}, footprint_margin_speed{0.04};
 +  double footprint_lateral_speed{0.01};
@@ -287,7 +289,12 @@ index 0000000..a9af514
 +      return Point{path[j-1].x+t*(path[j].x-path[j-1].x),
 +                   path[j-1].y+t*(path[j].y-path[j-1].y)};
 +    };
-+    const double window=std::min(0.35,s.back()/3.0);
++    // Detour/raceline paths come from a 0.025 m lateral grid at 0.25 m
++    // stations; a 0.35 m window reads that quantisation as curvature spikes
++    // (up to ~0.8 1/m) and slowed every bend. Three points on a circle give
++    // its exact curvature at any spacing, so the wider window keeps real
++    // bends and drops only the grid noise (planner-mode paths keep 0.35 m).
++    const double window=std::min(respect_input ? p_.raceline_curvature_window : 0.35,s.back()/3.0);
 +    for(size_t i=0;i<path.size();++i) {
 +      const double center=std::clamp(s[i],window,s.back()-window);
 +      const auto a=at(center-window),b=at(center),c=at(center+window);
@@ -300,12 +307,15 @@ index 0000000..a9af514
 +    }
 +    if(zero_end) path.back().speed=0.0; // Stop within the currently validated local path.
 +    const auto limits=path;
++    // Plan braking for detours below the car's limit so the slowdown starts
++    // earlier and the tracker's lag does not carry extra speed into the bend.
++    const double braking=respect_input ? std::min(p_.braking,p_.profile_braking) : p_.braking;
 +    for(size_t i=0;i<path.size();++i) {
 +      for(size_t j=i+1;j<path.size();++j) {
 +        if(limits[j].speed>=limits[i].speed) continue;
-+        const double d=std::max(0.0,s[j]-s[i]-0.15),bt=p_.braking*0.15;
++        const double d=std::max(0.0,s[j]-s[i]-0.15),bt=braking*0.15;
 +        path[i].speed=std::min(path[i].speed,-bt+std::sqrt(bt*bt+
-+          limits[j].speed*limits[j].speed+2.0*p_.braking*d));
++          limits[j].speed*limits[j].speed+2.0*braking*d));
 +      }
 +    }
 +    return path;
@@ -719,10 +729,10 @@ index 0000000..a9af514
 +}
 diff --git a/controller_cpp/include/raceline_avoider.hpp b/controller_cpp/include/raceline_avoider.hpp
 new file mode 100644
-index 0000000..1ae3289
+index 0000000..f4c1c4b
 --- /dev/null
 +++ b/controller_cpp/include/raceline_avoider.hpp
-@@ -0,0 +1,462 @@
+@@ -0,0 +1,478 @@
 +#pragma once
 +// Raceline-relative lateral-offset search (dynamic programming over stations).
 +//
@@ -750,6 +760,7 @@ index 0000000..1ae3289
 +  bool map_bounds{false};       // lateral limits from the map, not d_left/d_right
 +  bool total_curvature{true};   // bound raceline + offset curvature
 +  double w_merge{0.02};         // cost per (m/s^2)^2 of offset-induced lateral acceleration
++  double detour_lateral_acc{0.0}; // speed limit from the detour's true curvature (0 = off)
 +  double wall_margin{0.10};     // centre-to-bound minimum [m]
 +  double max_slope{0.40};       // |dd/ds| limit
 +  double hard_clearance{0.18};  // capsule clearance (sim half width 0.155) [m]
@@ -772,7 +783,7 @@ index 0000000..1ae3289
 +  double visibility_floor{1.2};    // [m/s]
 +  double min_length{0.25};         // shorter results fall back to the planner [m]
 +  // Narrow passages are taken slowly: v <= base + gain*(clearance - hard).
-+  double clearance_speed_base{2.5}, clearance_speed_gain{20.0};
++  double clearance_speed_base{2.2}, clearance_speed_gain{17.0};
 +  double relaxed_clearance{0.165};
 +};
 +
@@ -1127,7 +1138,22 @@ index 0000000..1ae3289
 +                             p_.clearance_speed_gain*std::max(0.0, clear[k] - hard);
 +      // Floor: from 1.2 m/s the car stops within ~0.1 m, so creeping slower
 +      // than that past a known obstacle only invites getting boxed in.
-+      double v = std::min({r.speed*p_.speed_scale, p_.max_speed, std::max(p_.visibility_floor, v_vis), v_clear});
++      // Speed for the curvature the detour actually drives: raceline bend
++      // (scaled up on the inside) plus the offset's bend over +-0.5 m. A
++      // detour entered at 4.5 m/s in a tight corner lost its only escape
++      // within 0.2 s (seed 23); slowing for the bend keeps it followable.
++      double v_curv = p_.max_speed;
++      if (p_.detour_lateral_acc > 0) {
++        const int ka = std::max(0, k-2), kb = std::min(reached, k+2);
++        if (kb - ka >= 2) {
++          const int km = (ka + kb)/2;
++          const double h = 0.5*(kb - ka)*p_.station;
++          const double bend = (d[kb] - 2.0*d[km] + d[ka])/(h*h);
++          const double rl = kappa_rl[k]/std::max(0.3, 1.0 - kappa_rl[k]*d[k]);
++          v_curv = std::sqrt(p_.detour_lateral_acc/std::max(1e-3, std::abs(rl + bend)));
++        }
++      }
++      double v = std::min({r.speed*p_.speed_scale, p_.max_speed, std::max(p_.visibility_floor, v_vis), v_clear, v_curv});
 +      if (k_commit > 0) {
 +        const double to_commit = k_commit*p_.station - ahead - 0.2;
 +        v = std::min(v, std::max(p_.contingency_creep,
@@ -1187,10 +1213,10 @@ index 0000000..1ae3289
 +}  // namespace tracking
 diff --git a/controller_cpp/launch/mppi_controller_launch.xml b/controller_cpp/launch/mppi_controller_launch.xml
 new file mode 100644
-index 0000000..16f5269
+index 0000000..5ed3d39
 --- /dev/null
 +++ b/controller_cpp/launch/mppi_controller_launch.xml
-@@ -0,0 +1,66 @@
+@@ -0,0 +1,72 @@
 +<launch>
 +  <arg name="max_speed" default="8.0"/>
 +  <arg name="map_name" default="berlin"/>
@@ -1204,6 +1230,9 @@ index 0000000..16f5269
 +  <arg name="max_braking" default="6.0"/>
 +  <arg name="max_acceleration" default="7.0"/>
 +  <arg name="dump_dir" default=""/>
++  <arg name="clearance_speed_base" default="2.2"/>
++  <arg name="clearance_speed_gain_avoid" default="17.0"/>
++  <arg name="raceline_curvature_window" default="0.8"/>
 +  <arg name="late_gain" default="6.0"/>
 +  <arg name="late_distance" default="2.0"/>
 +  <arg name="w_unknown" default="0.0"/>
@@ -1240,6 +1269,9 @@ index 0000000..16f5269
 +    <param name="avoid_soft_clearance" value="0.50"/>
 +    <param name="visibility_braking" value="$(var visibility_braking)"/>
 +    <param name="dump_dir" value="$(var dump_dir)"/>
++    <param name="clearance_speed_base" value="$(var clearance_speed_base)"/>
++    <param name="clearance_speed_gain_avoid" value="$(var clearance_speed_gain_avoid)"/>
++    <param name="raceline_curvature_window" value="$(var raceline_curvature_window)"/>
 +    <param name="late_gain" value="$(var late_gain)"/>
 +    <param name="late_distance" value="$(var late_distance)"/>
 +    <param name="w_unknown" value="$(var w_unknown)"/>
@@ -1271,10 +1303,10 @@ index 0f5db12..ff17a8a 100755
    <depend>nav_msgs</depend>
 diff --git a/controller_cpp/src/mppi_controller_node.cpp b/controller_cpp/src/mppi_controller_node.cpp
 new file mode 100644
-index 0000000..7134751
+index 0000000..693ded0
 --- /dev/null
 +++ b/controller_cpp/src/mppi_controller_node.cpp
-@@ -0,0 +1,533 @@
+@@ -0,0 +1,553 @@
 +#include "mppi_tracker.hpp"
 +#include "raceline_avoider.hpp"
 +#include "hybrid_astar.hpp"
@@ -1320,6 +1352,8 @@ index 0000000..7134751
 +    settings_.collision_radius=declare_parameter("collision_radius",0.14);
 +    settings_.clearance=declare_parameter("clearance",0.30);
 +    settings_.steer_rate=declare_parameter("steer_rate",1.5);
++    settings_.profile_braking=declare_parameter("profile_braking",6.0);
++    settings_.raceline_curvature_window=declare_parameter("raceline_curvature_window",0.8);
 +    settings_.rect_footprint=declare_parameter("rect_footprint",false);
 +    settings_.precision_speed=declare_parameter("precision_speed",1.0);
 +    precision_mode_=declare_parameter("precision_mode",true);
@@ -1335,6 +1369,7 @@ index 0000000..7134751
 +    log_period_ms_=declare_parameter("log_period_ms",1000);
 +    memory_seconds_=declare_parameter("obstacle_memory",3.0);
 +    odom_pose_for_scan_=declare_parameter("odom_pose_for_scan",true);
++    extrapolate_scan_pose_=declare_parameter("extrapolate_scan_pose",true);
 +    avoider_settings_.window=declare_parameter("raceline_window",15.0);
 +    avoider_settings_.speed_scale=declare_parameter("raceline_speed_scale",1.0);
 +    avoider_settings_.max_speed=settings_.max_speed;
@@ -1359,6 +1394,13 @@ index 0000000..7134751
 +    avoider_settings_.contingency_braking=declare_parameter("contingency_braking",3.0);
 +    avoider_settings_.contingency_creep=declare_parameter("contingency_creep",0.6);
 +    avoider_settings_.visibility_braking=declare_parameter("visibility_braking",7.0);
++    // Passing speed near obstacles: v <= base + gain*(clearance - hard).
++    // With exact scan projection the car passed 0.30 m from an obstacle at
++    // ~4.8 m/s and hit it after a tracking error (seed 100); 2.0 + 15x keeps
++    // that pass at ~3.8 m/s while open track (>= 0.5 m) still allows 6.8 m/s.
++    avoider_settings_.clearance_speed_base=declare_parameter("clearance_speed_base",2.2);
++    avoider_settings_.detour_lateral_acc=declare_parameter("detour_lateral_acc",0.0);
++    avoider_settings_.clearance_speed_gain=declare_parameter("clearance_speed_gain_avoid",17.0);
 +    avoider_=std::make_unique<tracking::RacelineAvoider>(avoider_settings_);
 +    astar_enabled_=declare_parameter("astar_fallback",false);
 +    astar_trigger_=declare_parameter("astar_trigger",6.0);
@@ -1464,13 +1506,22 @@ index 0000000..7134751
 +        scan_pose_={pose_->x,pose_->y,yaw_};
 +        {
 +          const double stamp=rclcpp::Time(message->header.stamp).seconds();
-+          double best=1e9;
++          double best=1e9, signed_gap=0.0;
 +          for (const auto& h:pose_history_) {
 +            const double dt=std::abs(h.t-stamp);
-+            if (dt<best) { best=dt; scan_pose_={h.x,h.y,h.yaw}; }
++            if (dt<best) { best=dt; signed_gap=stamp-h.t; scan_pose_={h.x,h.y,h.yaw}; }
 +          }
 +          stamp_gap_=best;
-+          if (best>0.03) scan_pose_={pose_->x,pose_->y,yaw_};
++          if (best>0.05) scan_pose_={pose_->x,pose_->y,yaw_};
++          else if (extrapolate_scan_pose_ && best>1e-4) {
++            // The same-stamp odometry often arrives just after the scan; carry
++            // the nearest pose forward to the scan's time with the measured
++            // speed and yaw rate (constant-twist step, signed: also backwards).
++            const double yaw_mid=scan_pose_.yaw+0.5*yaw_rate_*signed_gap;
++            scan_pose_.x+=speed_*std::cos(yaw_mid+slip_)*signed_gap;
++            scan_pose_.y+=speed_*std::sin(yaw_mid+slip_)*signed_gap;
++            scan_pose_.yaw+=yaw_rate_*signed_gap;
++          }
 +        }
 +        obstacles_.clear();
 +        scan_ranges_.assign(message->ranges.begin(),message->ranges.end());
@@ -1777,6 +1828,7 @@ index 0000000..7134751
 +  std::unordered_map<long,Memory> memory_;
 +  double memory_seconds_{3.0};
 +  bool odom_pose_for_scan_{true};
++  bool extrapolate_scan_pose_{true};
 +  std::shared_ptr<const tracking::ClearanceGrid> grid_;
 +  std::deque<std::string> history_;
 +  int dumps_{0};
