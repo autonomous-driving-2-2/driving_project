@@ -184,10 +184,10 @@ index 0000000..7bbd226
 +}  // namespace tracking
 diff --git a/controller_cpp/include/mppi_tracker.hpp b/controller_cpp/include/mppi_tracker.hpp
 new file mode 100644
-index 0000000..a298bc8
+index 0000000..c98c0f9
 --- /dev/null
 +++ b/controller_cpp/include/mppi_tracker.hpp
-@@ -0,0 +1,539 @@
+@@ -0,0 +1,584 @@
 +#pragma once
 +#include <algorithm>
 +#include <array>
@@ -215,6 +215,11 @@ index 0000000..a298bc8
 +  double collision_radius{0.14}, clearance{0.30};
 +  double clearance_speed_gain{0.0};
 +  double profile_braking{6.0};
++  double profile_lag{0.15}; // response delay assumed by the braking profile [s]
++  bool dynamic_steer_cap{false};
++  bool steer_cap_off{false};
++  bool servo_lead{false};
++  double acceleration_weight{0.1}; // MPPI cost per (m/s^2)^2 of commanded acceleration // accelerating: cap the reached speed, not the servo target // steer speed cap from the single-track steady turn
 +  double raceline_curvature_window{0.8};
 +  bool rect_footprint{false};
 +  double footprint_margin{0.05}, footprint_margin_speed{0.04};
@@ -313,7 +318,7 @@ index 0000000..a298bc8
 +    for(size_t i=0;i<path.size();++i) {
 +      for(size_t j=i+1;j<path.size();++j) {
 +        if(limits[j].speed>=limits[i].speed) continue;
-+        const double d=std::max(0.0,s[j]-s[i]-0.15),bt=braking*0.15;
++        const double d=std::max(0.0,s[j]-s[i]-0.15),bt=braking*p_.profile_lag;
 +        path[i].speed=std::min(path[i].speed,-bt+std::sqrt(bt*bt+
 +          limits[j].speed*limits[j].speed+2.0*braking*d));
 +      }
@@ -412,7 +417,7 @@ index 0000000..a298bc8
 +        // Clearance is a soft preference outside the hard envelope. Without
 +        // progress reward it can make standing still cheaper than a safe turn.
 +        total-=15.0*(initial_remaining-reference(next,path).remaining);
-+        total+=0.1*std::pow(controls[k][t].acceleration,2)
++        total+=p_.acceleration_weight*std::pow(controls[k][t].acceleration,2)
 +               +0.5*std::pow((next.steer-state.steer)/p_.dt,2);
 +        // Whiten the AR(1) proposal for its Gaussian mean-shift correction.
 +        const Control prior=t==0 ? Control{} : nominal_[t-1];
@@ -472,8 +477,7 @@ index 0000000..a298bc8
 +    const double protection=1.0/(1.0+2.5*std::max(0.0,tracking_error-0.15)
 +                                      +1.5*std::max(0.0,heading_error-0.35));
 +    const double steer=std::max(std::abs(initial.steer),std::abs(result.steer));
-+    const double steering_speed=std::sqrt(p_.lateral_acceleration*p_.wheelbase/
-+                                          std::max(1e-4,std::abs(std::tan(steer))));
++    const double steering_speed=steer_speed_cap(initial.speed,steer);
 +    result.geometry_speed=current_ref.speed;
 +    result.optimized_speed=result.speed;
 +    result.tracking_speed=std::max(0.0,current_ref.speed)*protection;
@@ -534,16 +538,53 @@ index 0000000..a298bc8
 +    const double protection=1.0/(1.0+2.5*std::max(0.0,e-.15)+1.5*std::max(0.0,heading-.35));
 +    const double next_steer=state.steer+std::clamp(u.steer-state.steer,-p_.steer_rate*p_.dt,p_.steer_rate*p_.dt);
 +    const double angle=std::max(std::abs(state.steer),std::abs(next_steer));
-+    const double v_steer=std::sqrt(p_.lateral_acceleration*p_.wheelbase/std::max(1e-4,std::abs(std::tan(angle))));
++    const double v_steer=steer_speed_cap(state.speed,angle);
 +    const double obstacle_cap=p_.clearance_speed_gain>0 ?
 +      0.8+p_.clearance_speed_gain*std::max(0.0,near-p_.collision_radius) : p_.max_speed;
 +    const double cap=std::min({precision_ ? p_.precision_speed : p_.max_speed,
 +                               std::max(0.0,ref.speed)*protection,v_steer,obstacle_cap});
 +    const double gain=servo_gain(state.speed,cap>=state.speed);
-+    u.acceleration=std::clamp(std::min(u.acceleration,(cap-state.speed)*gain),
++    // Accelerating: bound the speed reached after this step (v + a*dt <= cap)
++    // instead of the servo target (command <= cap). The simulator's speed
++    // servo is proportional, so a target capped at the local reference only
++    // approaches it exponentially (measured mean 2-3 m/s^2 instead of 7).
++    // The rollout still predicts the resulting speed exactly.
++    const double headroom=(p_.servo_lead && cap>=state.speed) ? (cap-state.speed)/p_.dt : (cap-state.speed)*gain;
++    u.acceleration=std::clamp(std::min(u.acceleration,headroom),
 +                              -std::min(p_.braking,state.speed*servo_gain(state.speed,false)),
 +                              acceleration_limit(state,u.steer));
 +    return u;
++  }
++  // Highest speed whose steady turn at this steering angle stays within the
++  // lateral-acceleration limit. Kinematic (v^2 tan(d)/L) ignores the tyre
++  // slip of the single-track model used in step(): at speed the same angle
++  // turns less, so the kinematic cap held the car ~1.5 m/s below its limit
++  // on fast bends. Dynamic: steady state of the same linear model.
++  double steer_speed_cap(double speed,double angle) const {
++    const double kinematic=std::sqrt(p_.lateral_acceleration*p_.wheelbase/std::max(1e-4,std::abs(std::tan(angle))));
++    if (p_.steer_cap_off) return p_.max_speed+1.0;
++    if (!p_.dynamic_steer_cap) return kinematic;
++    const auto lateral=[&](double v) {
++      if (v<0.5) return v*v*std::abs(std::tan(angle))/p_.wheelbase;
++      constexpr double mu=1.0489, mass=3.47, inertia=0.04712;
++      constexpr double cf=4.718, cr=5.4562, gravity=9.81;
++      const double lr=p_.rear_length, lf=p_.wheelbase-lr;
++      const double front=gravity*lr, rear=gravity*lf;
++      const double a11=-mu*mass/(v*inertia*p_.wheelbase)*(lf*lf*cf*front+lr*lr*cr*rear);
++      const double a12=mu*mass/(inertia*p_.wheelbase)*(lr*cr*rear-lf*cf*front);
++      const double a21=mu/(v*v*p_.wheelbase)*(cr*rear*lr-cf*front*lf)-1.0;
++      const double a22=-mu/(v*p_.wheelbase)*(cr*rear+cf*front);
++      const double b1=mu*mass/(inertia*p_.wheelbase)*lf*cf*front*angle;
++      const double b2=mu/(v*p_.wheelbase)*cf*front*angle;
++      const double det=a11*a22-a12*a21;
++      if (std::abs(det)<1e-9) return v*v*std::abs(std::tan(angle))/p_.wheelbase;
++      return std::abs(v*(-b1*a22+a12*b2)/det);
++    };
++    // Lateral acceleration grows monotonically with speed: bisection.
++    if (lateral(p_.max_speed)<=p_.lateral_acceleration) return p_.max_speed+1.0;
++    double lo=0.0,hi=p_.max_speed;
++    for (int i=0;i<20;++i) { const double m=0.5*(lo+hi); (lateral(m)<=p_.lateral_acceleration ? lo : hi)=m; }
++    return lo;
 +  }
 +  double straight_fraction(const State& state,double steer) const {
 +    const double angle=std::max(std::abs(state.steer),std::abs(steer));
@@ -680,7 +721,11 @@ index 0000000..a298bc8
 +    const double speed=std::min({ref.speed,p_.max_speed,
 +                                std::sqrt(2.0*p_.braking*std::max(0.0,ref.remaining-0.2))});
 +    const double near=distance(state,obstacles);
-+    const double lateral=state.speed*state.speed*std::abs(std::tan(state.steer))/p_.wheelbase;
++    // Lateral acceleration of the modelled state: the single-track yaw rate
++    // (with tyre slip) when dynamic_steer_cap, else the kinematic estimate.
++    const double lateral=p_.dynamic_steer_cap && state.speed>=0.5 ?
++      std::abs(state.speed*state.yaw_rate) :
++      state.speed*state.speed*std::abs(std::tan(state.steer))/p_.wheelbase;
 +    return p_.path_weight*(std::pow(state.x-ref.x,2)+std::pow(state.y-ref.y,2))
 +           +p_.heading_weight*std::pow(wrap(state.yaw-ref.heading),2)
 +           +p_.speed_weight*std::pow(state.speed-speed,2)
@@ -729,10 +774,10 @@ index 0000000..a298bc8
 +}
 diff --git a/controller_cpp/include/raceline_avoider.hpp b/controller_cpp/include/raceline_avoider.hpp
 new file mode 100644
-index 0000000..12daafd
+index 0000000..1ee7239
 --- /dev/null
 +++ b/controller_cpp/include/raceline_avoider.hpp
-@@ -0,0 +1,498 @@
+@@ -0,0 +1,525 @@
 +#pragma once
 +// Raceline-relative lateral-offset search (dynamic programming over stations).
 +//
@@ -766,6 +811,8 @@ index 0000000..12daafd
 +  double max_slope{0.40};       // |dd/ds| limit
 +  double hard_clearance{0.18};  // capsule clearance (sim half width 0.155) [m]
 +  double soft_clearance{0.50};  // preferred capsule clearance [m]
++  double wall_soft_clearance{-1.0};
++  double anchor_tolerance{0.0};   // >0: start the plan from the previous plan within this of the car // preferred clearance to map walls (<0: same as soft_clearance)
 +  double w_hidden{20.0};        // narrow AND not yet visible: may be a dead end
 +  double max_curvature{1.2};    // path curvature bound from lateral motion [1/m]
 +  double w_curvature{0.5};
@@ -785,6 +832,7 @@ index 0000000..12daafd
 +  double min_length{0.25};         // shorter results fall back to the planner [m]
 +  // Narrow passages are taken slowly: v <= base + gain*(clearance - hard).
 +  double clearance_speed_base{2.2}, clearance_speed_gain{17.0};
++  double clearance_speed_obstacle_range{0.0}; // >0: narrow-place limit only within this of an obstacle
 +  double relaxed_clearance{0.165};
 +};
 +
@@ -952,7 +1000,14 @@ index 0000000..12daafd
 +    std::vector<int> parent(static_cast<size_t>(N+1)*M*J, -1);
 +    std::vector<float> cache(static_cast<size_t>(N+1)*M*J, -1.0f);
 +    const auto at3 = [&](int k, int j, int q) { return (static_cast<size_t>(k)*M + j)*J + (q + Q); };
-+    const double d_start = std::clamp(d0, -p_.lateral_max, p_.lateral_max);
++    // Anchor the plan to the previous plan, not to the car, while the car is
++    // close to it: re-anchoring at the car every tick hid the tracking error
++    // from the tracker (its reference moved with the car), and the car crept
++    // 0.7 m wide over a long bend, then had to rejoin in a sharp, slow S.
++    const double prev0 = previous_offset(s0);
++    const bool anchored = p_.anchor_tolerance > 0 && std::isfinite(prev0) &&
++                          std::abs(d0 - prev0) < p_.anchor_tolerance;
++    const double d_start = std::clamp(anchored ? prev0 : d0, -p_.lateral_max, p_.lateral_max);
 +    // Car heading relative to the raceline gives the initial lateral slope.
 +    const double rel_yaw = std::atan2(std::sin(car.yaw - st[0].psi), std::cos(car.yaw - st[0].psi));
 +    const double rate0 = std::tan(std::clamp(rel_yaw, -1.2, 1.2));
@@ -1039,6 +1094,14 @@ index 0000000..12daafd
 +          // the long side of a staggered pair (seed 42 trap).
 +          const double soft_c = (obstacle_clearance_ && p_.soft_obstacles_only)
 +              ? std::min(10.0, obstacle_clearance_(edge_pose(r, d, rate, ahead))) : c;
++          if (p_.wall_soft_clearance >= 0 && obstacle_clearance_) {
++            // Separate preferences: scan obstacles (uncertain far side) keep
++            // soft_clearance; exact map walls only wall_soft_clearance, so a
++            // clear raceline near a wall is not pushed off its line.
++            const double oc = std::min(10.0, obstacle_clearance_(edge_pose(r, d, rate, ahead)));
++            total += p_.w_clearance*(std::pow(std::max(0.0, p_.soft_clearance - oc), 2)
++                                   + std::pow(std::max(0.0, p_.wall_soft_clearance - c), 2));
++          } else
 +          total += p_.w_clearance*std::pow(std::max(0.0, p_.soft_clearance - soft_c), 2);
 +          // A narrow gap whose continuation the lidar cannot see may close
 +          // (no reversing allowed), so prefer sides we can see through.
@@ -1070,7 +1133,7 @@ index 0000000..12daafd
 +      const int qp = parent[at3(k, j, q)] - Q;
 +      j -= q; q = qp;
 +    }
-+    d[0] = d0;
++    d[0] = d_start;
 +    // Light smoothing of the interior; keep only if still clear.
 +    auto smooth = d;
 +    for (int pass = 0; pass < 2; ++pass)
@@ -1128,15 +1191,24 @@ index 0000000..12daafd
 +    previous_.clear();
 +    for (int k = 0; k <= reached; ++k) {
 +      const auto& r = st[k];
-+      const double x = k == 0 ? car.x : r.x - d[k]*std::sin(r.psi);
-+      const double y = k == 0 ? car.y : r.y + d[k]*std::cos(r.psi);
++      const double x = (k == 0 && !anchored) ? car.x : r.x - d[k]*std::sin(r.psi);
++      const double y = (k == 0 && !anchored) ? car.y : r.y + d[k]*std::cos(r.psi);
 +      const double ahead = k*p_.station;
 +      const double v_vis = std::sqrt(2.0*p_.visibility_braking*
 +                                     std::max(0.0, visible_s - ahead - p_.visibility_margin));
 +      // Keep a small positive floor so the tracker does not read a hard stop
 +      // (speed<=0.01 is an explicit stop) unless the line of sight truly ends.
++      // Narrow-place limit counts walls only within reach of an obstacle:
++      // a squeeze between an obstacle and a wall is risky, a clear raceline
++      // passing a wall (exact in the map) is not.
++      double c_speed = clear[k];
++      if (p_.clearance_speed_obstacle_range > 0 && obstacle_clearance_ && k > 0) {
++        State sp; sp.x = x; sp.y = y; sp.yaw = r.psi + std::atan2(d[std::min(reached,k+1)] - d[k-1], 2.0*p_.station);
++        const double oc = obstacle_clearance_(sp);
++        if (oc > p_.clearance_speed_obstacle_range) c_speed = 10.0;
++      }
 +      const double v_clear = p_.clearance_speed_base +
-+                             p_.clearance_speed_gain*std::max(0.0, clear[k] - hard);
++                             p_.clearance_speed_gain*std::max(0.0, c_speed - hard);
 +      // Floor: from 1.2 m/s the car stops within ~0.1 m, so creeping slower
 +      // than that past a known obstacle only invites getting boxed in.
 +      // Speed for the curvature the detour actually drives: raceline bend
@@ -1233,10 +1305,10 @@ index 0000000..12daafd
 +}  // namespace tracking
 diff --git a/controller_cpp/launch/mppi_controller_launch.xml b/controller_cpp/launch/mppi_controller_launch.xml
 new file mode 100644
-index 0000000..74be3d7
+index 0000000..c583df4
 --- /dev/null
 +++ b/controller_cpp/launch/mppi_controller_launch.xml
-@@ -0,0 +1,74 @@
+@@ -0,0 +1,94 @@
 +<launch>
 +  <arg name="max_speed" default="8.5"/>
 +  <arg name="map_name" default="berlin"/>
@@ -1252,6 +1324,7 @@ index 0000000..74be3d7
 +  <arg name="dump_dir" default=""/>
 +  <arg name="clearance_speed_base" default="2.2"/>
 +  <arg name="profile_braking" default="6.0"/>
++  <arg name="visibility_floor" default="1.2"/>
 +  <arg name="clearance_speed_gain_avoid" default="17.0"/>
 +  <arg name="raceline_curvature_window" default="0.8"/>
 +  <arg name="late_gain" default="6.0"/>
@@ -1260,6 +1333,15 @@ index 0000000..74be3d7
 +  <arg name="rect_footprint" default="false"/>
 +  <arg name="precision_mode" default="true"/>
 +  <arg name="soft_obstacles_only" default="false"/>
++  <arg name="wall_soft_clearance" default="-1.0"/>
++  <arg name="profile_lag" default="0.05"/>
++  <arg name="dynamic_steer_cap" default="true"/>
++  <arg name="steer_cap_off" default="false"/>
++  <arg name="speed_weight" default="1.0"/>
++  <arg name="servo_lead" default="true"/>
++  <arg name="anchor_tolerance" default="0.0"/>
++  <arg name="acceleration_weight" default="0.1"/>
++  <arg name="clearance_speed_obstacle_range" default="0.0"/>
 +  <arg name="contingency" default="false"/>
 +  <arg name="map_bounds" default="true"/>
 +  <arg name="lateral_max" default="1.4"/>
@@ -1292,6 +1374,7 @@ index 0000000..74be3d7
 +    <param name="dump_dir" value="$(var dump_dir)"/>
 +    <param name="clearance_speed_base" value="$(var clearance_speed_base)"/>
 +    <param name="profile_braking" value="$(var profile_braking)"/>
++    <param name="visibility_floor" value="$(var visibility_floor)"/>
 +    <param name="clearance_speed_gain_avoid" value="$(var clearance_speed_gain_avoid)"/>
 +    <param name="raceline_curvature_window" value="$(var raceline_curvature_window)"/>
 +    <param name="late_gain" value="$(var late_gain)"/>
@@ -1300,6 +1383,15 @@ index 0000000..74be3d7
 +    <param name="rect_footprint" value="$(var rect_footprint)"/>
 +    <param name="precision_mode" value="$(var precision_mode)"/>
 +    <param name="soft_obstacles_only" value="$(var soft_obstacles_only)"/>
++    <param name="wall_soft_clearance" value="$(var wall_soft_clearance)"/>
++    <param name="profile_lag" value="$(var profile_lag)"/>
++    <param name="dynamic_steer_cap" value="$(var dynamic_steer_cap)"/>
++    <param name="steer_cap_off" value="$(var steer_cap_off)"/>
++    <param name="speed_weight" value="$(var speed_weight)"/>
++    <param name="servo_lead" value="$(var servo_lead)"/>
++    <param name="anchor_tolerance" value="$(var anchor_tolerance)"/>
++    <param name="acceleration_weight" value="$(var acceleration_weight)"/>
++    <param name="clearance_speed_obstacle_range" value="$(var clearance_speed_obstacle_range)"/>
 +    <param name="contingency" value="$(var contingency)"/>
 +    <param name="map_bounds" value="$(var map_bounds)"/>
 +    <param name="lateral_max" value="$(var lateral_max)"/>
@@ -1325,10 +1417,10 @@ index 0f5db12..ff17a8a 100755
    <depend>nav_msgs</depend>
 diff --git a/controller_cpp/src/mppi_controller_node.cpp b/controller_cpp/src/mppi_controller_node.cpp
 new file mode 100644
-index 0000000..841614c
+index 0000000..6438010
 --- /dev/null
 +++ b/controller_cpp/src/mppi_controller_node.cpp
-@@ -0,0 +1,576 @@
+@@ -0,0 +1,589 @@
 +#include "mppi_tracker.hpp"
 +#include "raceline_avoider.hpp"
 +#include "hybrid_astar.hpp"
@@ -1409,6 +1501,14 @@ index 0000000..841614c
 +    avoider_settings_.w_previous_open=declare_parameter("w_previous_open",3.0);
 +    avoider_settings_.w_unknown=declare_parameter("w_unknown",0.0);
 +    avoider_settings_.soft_obstacles_only=declare_parameter("soft_obstacles_only",false);
++    avoider_settings_.wall_soft_clearance=declare_parameter("wall_soft_clearance",-1.0);
++    avoider_settings_.anchor_tolerance=declare_parameter("anchor_tolerance",0.0);
++    settings_.profile_lag=declare_parameter("profile_lag",0.15);
++    settings_.dynamic_steer_cap=declare_parameter("dynamic_steer_cap",false);
++    settings_.steer_cap_off=declare_parameter("steer_cap_off",false);
++    settings_.servo_lead=declare_parameter("servo_lead",false);
++    settings_.acceleration_weight=declare_parameter("acceleration_weight",0.1);
++    avoider_settings_.clearance_speed_obstacle_range=declare_parameter("clearance_speed_obstacle_range",0.0);
 +    avoider_settings_.contingency=declare_parameter("contingency",false);
 +    avoider_settings_.map_bounds=declare_parameter("map_bounds",true);
 +    avoider_settings_.lateral_max=declare_parameter("lateral_max",1.4);
@@ -1423,6 +1523,10 @@ index 0000000..841614c
 +    // that pass at ~3.8 m/s while open track (>= 0.5 m) still allows 6.8 m/s.
 +    avoider_settings_.clearance_speed_base=declare_parameter("clearance_speed_base",2.2);
 +    avoider_settings_.detour_lateral_acc=declare_parameter("detour_lateral_acc",0.0);
++    // Planned speed at the first point the lidar cannot see. Obstacles never
++    // close the track (generator keeps >= 0.41 m), so a hidden one needs a
++    // swerve, not a stop; 1.2 m/s made the car crawl into every blind bend.
++    avoider_settings_.visibility_floor=declare_parameter("visibility_floor",1.2);
 +    avoider_settings_.clearance_speed_gain=declare_parameter("clearance_speed_gain_avoid",17.0);
 +    avoider_=std::make_unique<tracking::RacelineAvoider>(avoider_settings_);
 +    astar_enabled_=declare_parameter("astar_fallback",false);
@@ -1785,9 +1889,10 @@ index 0000000..841614c
 +    }
 +    prediction_->publish(marker);
 +    RCLCPP_INFO_THROTTLE(get_logger(),*get_clock(),log_period_ms_,
-+      "[MPPI_CONTROL] gap=%.3f mode=%s actual=%.3f command=%.3f steer=%.3f compute_ms=%.2f feasible=%d safe_samples=%d clearance=%.3f offset=%.2f visible=%.1f",
++      "[MPPI_CONTROL] gap=%.3f mode=%s actual=%.3f command=%.3f steer=%.3f compute_ms=%.2f feasible=%d safe_samples=%d clearance=%.3f offset=%.2f visible=%.1f ref=%.2f p1=%.2f p3=%.2f trk=%.2f str=%.2f x=%.2f y=%.2f",
 +      stamp_gap_,mode,speed_,valid ? result.speed : 0.0,last_steer_,milliseconds,valid,result.feasible_samples,result.clearance,
-+      plan.max_offset,plan.visible);
++      plan.max_offset,plan.visible,result.geometry_speed,
++      plan.path.size()>4 ? plan.path[4].speed : 0.0, plan.path.size()>12 ? plan.path[12].speed : 0.0,result.tracking_speed,result.steering_speed,state.x,state.y);
 +  }
 +  // Static obstacles leave the lidar FOV (+-135 deg, mounted 0.27 m ahead)
 +  // when they are beside the rear half of the car. Remember non-wall scan
