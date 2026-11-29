@@ -774,10 +774,10 @@ index 0000000..c98c0f9
 +}
 diff --git a/controller_cpp/include/raceline_avoider.hpp b/controller_cpp/include/raceline_avoider.hpp
 new file mode 100644
-index 0000000..1ee7239
+index 0000000..c0b2d87
 --- /dev/null
 +++ b/controller_cpp/include/raceline_avoider.hpp
-@@ -0,0 +1,525 @@
+@@ -0,0 +1,529 @@
 +#pragma once
 +// Raceline-relative lateral-offset search (dynamic programming over stations).
 +//
@@ -910,6 +910,9 @@ index 0000000..1ee7239
 +      }
 +    }
 +  }
++  // Anchoring is for free running only: near obstacles the plan must start
++  // at the car (anchored detours collided / boxed the car in, seeds 5, 57).
++  void set_anchor_allowed(bool allowed) { anchor_allowed_ = allowed; }
 +  double locate_s(double x, double y) const { double s, d, p; locate(x, y, 0.0, s, d, p); return s < 0 ? s + length_ : s; }
 +
 +  AvoiderResult plan(const State& car,
@@ -1005,7 +1008,7 @@ index 0000000..1ee7239
 +    // from the tracker (its reference moved with the car), and the car crept
 +    // 0.7 m wide over a long bend, then had to rejoin in a sharp, slow S.
 +    const double prev0 = previous_offset(s0);
-+    const bool anchored = p_.anchor_tolerance > 0 && std::isfinite(prev0) &&
++    const bool anchored = p_.anchor_tolerance > 0 && anchor_allowed_ && std::isfinite(prev0) &&
 +                          std::abs(d0 - prev0) < p_.anchor_tolerance;
 +    const double d_start = std::clamp(anchored ? prev0 : d0, -p_.lateral_max, p_.lateral_max);
 +    // Car heading relative to the raceline gives the initial lateral slope.
@@ -1296,6 +1299,7 @@ index 0000000..1ee7239
 +  std::vector<RacelinePoint> line_;
 +  double length_{0.0};
 +  std::vector<std::pair<double,double>> previous_;
++  bool anchor_allowed_{true};
 +  std::vector<int> nearest_;
 +  double gx0_{0}, gy0_{0};
 +  int gw_{0}, gh_{0};
@@ -1305,10 +1309,10 @@ index 0000000..1ee7239
 +}  // namespace tracking
 diff --git a/controller_cpp/launch/mppi_controller_launch.xml b/controller_cpp/launch/mppi_controller_launch.xml
 new file mode 100644
-index 0000000..c583df4
+index 0000000..10fc277
 --- /dev/null
 +++ b/controller_cpp/launch/mppi_controller_launch.xml
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,99 @@
 +<launch>
 +  <arg name="max_speed" default="8.5"/>
 +  <arg name="map_name" default="berlin"/>
@@ -1340,7 +1344,10 @@ index 0000000..c583df4
 +  <arg name="speed_weight" default="1.0"/>
 +  <arg name="servo_lead" default="true"/>
 +  <arg name="anchor_tolerance" default="0.0"/>
++  <arg name="anchor_obstacle_range" default="6.0"/>
++  <arg name="avoid_soft_clearance" default="0.60"/>
 +  <arg name="acceleration_weight" default="0.1"/>
++  <arg name="detour_lateral_acc" default="0.0"/>
 +  <arg name="clearance_speed_obstacle_range" default="0.0"/>
 +  <arg name="contingency" default="false"/>
 +  <arg name="map_bounds" default="true"/>
@@ -1369,7 +1376,7 @@ index 0000000..c583df4
 +    <param name="raceline_speed_scale" value="$(var raceline_speed_scale)"/>
 +    <param name="raceline_window" value="15.0"/>
 +    <param name="avoid_hard_clearance" value="$(var avoid_hard_clearance)"/>
-+    <param name="avoid_soft_clearance" value="0.50"/>
++    <param name="avoid_soft_clearance" value="$(var avoid_soft_clearance)"/>
 +    <param name="visibility_braking" value="$(var visibility_braking)"/>
 +    <param name="dump_dir" value="$(var dump_dir)"/>
 +    <param name="clearance_speed_base" value="$(var clearance_speed_base)"/>
@@ -1390,7 +1397,9 @@ index 0000000..c583df4
 +    <param name="speed_weight" value="$(var speed_weight)"/>
 +    <param name="servo_lead" value="$(var servo_lead)"/>
 +    <param name="anchor_tolerance" value="$(var anchor_tolerance)"/>
++    <param name="anchor_obstacle_range" value="$(var anchor_obstacle_range)"/>
 +    <param name="acceleration_weight" value="$(var acceleration_weight)"/>
++    <param name="detour_lateral_acc" value="$(var detour_lateral_acc)"/>
 +    <param name="clearance_speed_obstacle_range" value="$(var clearance_speed_obstacle_range)"/>
 +    <param name="contingency" value="$(var contingency)"/>
 +    <param name="map_bounds" value="$(var map_bounds)"/>
@@ -1417,10 +1426,10 @@ index 0f5db12..ff17a8a 100755
    <depend>nav_msgs</depend>
 diff --git a/controller_cpp/src/mppi_controller_node.cpp b/controller_cpp/src/mppi_controller_node.cpp
 new file mode 100644
-index 0000000..6438010
+index 0000000..27d9408
 --- /dev/null
 +++ b/controller_cpp/src/mppi_controller_node.cpp
-@@ -0,0 +1,589 @@
+@@ -0,0 +1,597 @@
 +#include "mppi_tracker.hpp"
 +#include "raceline_avoider.hpp"
 +#include "hybrid_astar.hpp"
@@ -1503,6 +1512,7 @@ index 0000000..6438010
 +    avoider_settings_.soft_obstacles_only=declare_parameter("soft_obstacles_only",false);
 +    avoider_settings_.wall_soft_clearance=declare_parameter("wall_soft_clearance",-1.0);
 +    avoider_settings_.anchor_tolerance=declare_parameter("anchor_tolerance",0.0);
++    anchor_obstacle_range_=declare_parameter("anchor_obstacle_range",6.0);
 +    settings_.profile_lag=declare_parameter("profile_lag",0.15);
 +    settings_.dynamic_steer_cap=declare_parameter("dynamic_steer_cap",false);
 +    settings_.steer_cap_off=declare_parameter("steer_cap_off",false);
@@ -1779,6 +1789,12 @@ index 0000000..6438010
 +      const auto visible=[this,lx,ly](double x,double y){ return line_of_sight(lx,ly,x,y); };
 +      tracker_->set_precision(false);
 +      const auto obstacle_clearance=[this](const tracking::State& s){ return tracker_->obstacle_clearance(s,obstacles_); };
++      {
++        bool clear_ahead=true;
++        for (const auto& o:obstacles_)
++          if (std::hypot(o.x-state.x,o.y-state.y)<anchor_obstacle_range_) { clear_ahead=false; break; }
++        avoider_->set_anchor_allowed(clear_ahead);
++      }
 +      plan=avoider_->plan(state,clearance,visible,obstacle_clearance);
 +      // Blocked within precision_trigger metres with the conservative body:
 +      // retry with the exact rectangle; if that gets further, follow it at
@@ -1962,6 +1978,7 @@ index 0000000..6438010
 +  bool use_raceline_{true};
 +  std::unique_ptr<tracking::MppiTracker> emergency_tracker_;
 +  double emergency_braking_{9.0};
++  double anchor_obstacle_range_{6.0};
 +  std::unique_ptr<tracking::HybridAStar> astar_;
 +  bool astar_enabled_{true};
 +  double astar_trigger_{6.0}, astar_speed_{1.5}, astar_ms_{0.0};
