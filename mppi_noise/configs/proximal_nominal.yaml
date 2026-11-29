@@ -1,0 +1,6 @@
+# ProxPI-inspired spatial adaptation; separate from noise-only comparisons.
+method: legacy
+base: smooth
+prior_mode: proximal
+prior_weight: 0.02
+carry: true

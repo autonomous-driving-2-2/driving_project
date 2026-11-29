@@ -1,0 +1,3 @@
+method: legacy
+base: smooth
+cost_geometry: cpp

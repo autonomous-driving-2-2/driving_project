@@ -109,7 +109,7 @@ class MppiPlannerNode:
         torch.set_num_threads(a.threads)
         self.world, self.planner, self.pp, cfg = load(a.config, a.checkpoint, a.race_stack, a.pp)
         # sampling-config 연결은 양진우 담당. 기존 모델·비용·제어기 설정은 변경하지 않음.
-        if a.sampling_config:
+        if getattr(a, "sampling_config", None):
             with open(a.sampling_config, encoding="utf-8") as stream:
                 sampling = yaml.safe_load(stream)
             prepare_noise(sampling, self.planner.cost.radii, dtype=self.planner.cost.radii.dtype)

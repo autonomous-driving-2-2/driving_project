@@ -300,7 +300,13 @@ def sample_and_average(mean: torch.Tensor, var: torch.Tensor, K: int, ctx: dict,
     """
     eps = sample_noise((mean.shape[0], K, *mean.shape[1:]), generator, noise, mean.device, mean.dtype,
                        radii=getattr(cost_fn, "radii", None))
+    # 학습 교사와 동일하게 평균 경로를 후보에 넣는 옵션은 양진우 담당.
+    if isinstance(noise,dict) and noise.get('include_mean',False):eps[:,0]=0.
     samples = mean.unsqueeze(1) + var.sqrt().unsqueeze(1) * eps  # reparameterised: gradients reach mean/var
+    # 후보 경로의 곡률 투영은 양진우 담당. 새 실험 설정에서만 적용.
+    if isinstance(noise,dict) and noise.get('projection'):
+        from mppi_noise.projection import project_candidates
+        samples=project_candidates(samples,cost_fn.radii,noise,getattr(cost_fn,"kappa_max",1.16))
     costs = cost_fn(samples, ctx)
     weights = torch.softmax(-costs / lam, dim=1)
     path = (weights[..., None, None] * samples).sum(dim=1)

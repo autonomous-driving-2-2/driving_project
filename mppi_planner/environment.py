@@ -67,7 +67,9 @@ class World:
         ex, ey = to_vehicle_frame(q["x"], q["y"], lpt[0], lpt[1], lpt[2])
         rl_ego = torch.stack([ex, ey, q["v"]], -1).numpy()
 
-        return {"scan": scan.astype(np.float32), "vel": vel, "acc": np.asarray(acc, dtype=np.float32),
+        # sampling_pose/sampling_offset은 양진우 담당. NN OBS_KEYS에는 포함하지 않음.
+        return {"sampling_pose": np.asarray(pose, dtype=np.float64), "sampling_offset": self.offset,
+                "scan": scan.astype(np.float32), "vel": vel, "acc": np.asarray(acc, dtype=np.float32),
                 "hist": np.asarray(hist, dtype=np.float32), "rl": rl_ego.astype(np.float32),
                 "v0": np.float32(np.hypot(vel[0], vel[1]))}
 

@@ -45,6 +45,8 @@ class Planner:
                  noise: str = "iid", selector=None, device: str = "cpu"):
         self.model, self.cost, self.log_lam, self.K, self.noise = model, cost, log_lam, K, noise
         self.device = torch.device(device)   # model/cost 계산 장치 (관측 정규화·그룹 분류는 CPU)
+        if isinstance(noise,dict) and (noise.get('prior_mode')=='proximal' or noise.get('projection') or noise.get('cost_geometry') or noise.get('include_mean') or noise.get('reproject_group_hold')):
+            raise NotImplementedError('Nominal/projection modes currently use mppi_planner/Planner; do not silently train/evaluate a different algorithm')
         # 새 샘플러 사전 준비는 양진우 담당. RNG와 기본 모드는 유지.
         if isinstance(noise, dict):
             prepare_noise(noise, cost.radii, self.device, cost.radii.dtype)

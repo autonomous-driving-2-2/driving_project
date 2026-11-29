@@ -1,0 +1,6 @@
+method: legacy
+base: smooth
+projection: curvature
+lidar_offset: 0.27
+projection_heading_limit: 1.0
+projection_step: 0.04

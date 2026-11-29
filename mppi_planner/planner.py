@@ -30,7 +30,9 @@ class Planner:
         self.mode = mode           # "mppi": K개 가중평균, "mean": 정책 평균만
         self.gen = torch.Generator().manual_seed(seed)
         self.last = None
+        self.spatial_nominal = None  # 양진우: 선택적으로 사용하는 공간 재투영 상태
 
+    # Planner.plan의 공간 재투영·투영·제어기 곡률 분기는 양진우 담당.
     @torch.no_grad()
     def plan(self, obs: dict):
         b = stack_obs([obs])
@@ -41,10 +43,34 @@ class Planner:
             path, samples, w = mean, None, None
         else:
             ctx = cost_ctx(b)
-            path, samples, costs, w = sample_and_average(mean, var, self.K, ctx, self.cost,
+            center,score = mean,self.cost
+            if isinstance(self.noise,dict) and self.noise.get('cost_geometry')=='cpp':
+                # C++ PP 곡률과 동일한 비용 평가 연결은 양진우 담당.
+                from mppi_noise.controller_cost import ControllerMatchedCost
+                score=ControllerMatchedCost(self.cost,float(obs.get('sampling_offset',.27)))
+            # ProxPI-inspired 연결은 양진우 담당. 기본 실행 경로에는 적용하지 않음.
+            use_nominal = isinstance(self.noise,dict) and self.noise.get('prior_mode')=='proximal'
+            warp_hold = isinstance(self.noise,dict) and self.noise.get('reproject_group_hold',False)
+            if warp_hold and self.selector is None:raise ValueError('reproject_group_hold requires --gap true')
+            if use_nominal or warp_hold:
+                from mppi_noise.proximal import SpatialNominal,ProximalCost
+                if self.spatial_nominal is None:self.spatial_nominal=SpatialNominal(self.cost.radii,self.noise)
+                carried=self.spatial_nominal.center(mean,obs,ctx)
+                if warp_hold and self.spatial_nominal.last_source=='reprojected_previous':
+                    self.selector.prev_theta=carried[0,:,0].detach().clone().cpu()
+                if use_nominal:
+                    center=carried
+                    score=ProximalCost(score,mean,float(self.noise.get('prior_weight',.02)))
+            path, samples, costs, w = sample_and_average(center, var, self.K, ctx, score,
                                                          self.log_lam.exp(), generator=self.gen, noise=self.noise)
             if self.selector is not None:
-                path = self.selector(samples, costs, ctx, self.cost, float(self.log_lam.exp()))
+                path = self.selector(samples, costs, ctx, score, float(self.log_lam.exp()))
+            if isinstance(self.noise,dict) and self.noise.get('projection'):
+                # 최종 경로 재투영은 비용이 증가하지 않을 때만 반영 (안전 보장은 아님).
+                from mppi_noise.projection import project_candidates
+                polished=project_candidates(path[:,None],self.cost.radii,self.noise,self.cost.kappa_max)[:,0]
+                if bool((score(polished[:,None],ctx)<=score(path[:,None],ctx)).all()):path=polished
+            if use_nominal or warp_hold:self.spatial_nominal.commit(path,obs)
         self.last = {"mean": mean[0], "samples": None if samples is None else samples[0],
                      "weights": None if w is None else w[0]}
         th, v = path[0, :, 0], path[0, :, 1]
