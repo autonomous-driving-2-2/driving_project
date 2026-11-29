@@ -1,0 +1,5 @@
+method: qmc
+base: smooth
+scheme: sobol
+reuse: true
+seed: 0

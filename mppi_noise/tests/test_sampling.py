@@ -3,6 +3,7 @@ import unittest
 import numpy as np
 import torch
 from mppi_noise.sampling import SpatialSampler
+from mppi_noise.quasi import QuasiSampler
 
 
 class SamplingTests(unittest.TestCase):
@@ -44,6 +45,19 @@ class SamplingTests(unittest.TestCase):
         sampler=SpatialSampler(self.radii,{'method':'spatial_lp'})
         a=sampler.sample((1,10,10,2),torch.Generator().manual_seed(12))
         b=sampler.sample((1,10,10,2),torch.Generator().manual_seed(12))
+        self.assertTrue(torch.equal(a,b))
+
+    def test_qmc_preserves_smooth_covariance_in_a_large_sample(self):
+        sampler=QuasiSampler(self.radii,{'scheme':'sobol','base':'smooth'})
+        samples=sampler.sample((1,16384,10,2),torch.Generator().manual_seed(5),dtype=torch.float64)
+        covariance=torch.cov(samples[0,:,:,0].T).numpy()
+        expected=np.minimum.outer(np.arange(1,11),np.arange(1,11))/10
+        self.assertTrue(np.allclose(covariance,expected,atol=.006))
+
+    def test_reused_qmc_bank_is_stable_between_plans(self):
+        sampler=QuasiSampler(self.radii,{'scheme':'sobol','reuse':True,'seed':3})
+        a=sampler.sample((1,256,10,2),torch.Generator().manual_seed(1))
+        b=sampler.sample((1,256,10,2),torch.Generator().manual_seed(2))
         self.assertTrue(torch.equal(a,b))
 
 

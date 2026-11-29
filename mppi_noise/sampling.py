@@ -82,7 +82,13 @@ class SpatialSampler:
 
 # _cached 함수는 양진우 담당
 @lru_cache(maxsize=32)
-def _cached(radii,items):return SpatialSampler(radii,dict(items))
+def _cached(radii,items):
+    config=dict(items)
+    if config.get('method') in ('qmc','legacy'):
+        from .quasi import QuasiSampler
+        if config.get('method')=='legacy':config={**config,'scheme':'random'}
+        return QuasiSampler(radii,config)
+    return SpatialSampler(radii,config)
 
 
 # prepare_noise 함수는 양진우 담당
