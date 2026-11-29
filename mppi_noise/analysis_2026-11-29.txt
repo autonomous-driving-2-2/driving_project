@@ -1,0 +1,227 @@
+MPPI 샘플링 개선 분석 및 개발 기록
+작성: 양진우 / 2026-11-29
+
+1. 현재 확인한 기준선과 가장 중요한 한계
+
+GitHub main: 840c0e1a38f24014369ebb3943d0354c5c8a3ca4
+재확인일: 2026-11-29. main과 교수님 원본 스택은 변경하지 않았다.
+작업 브랜치: #8_add_tln_guard. 기존 이름을 유지하되 이번 변경은 MPPI 실험이다.
+
+저장된 mppi_planner/checkpoint.pt:
+  source=runs/p60/ckpt_003000.pt, it=3000, lambda=1
+  SHA256=2375ecdf6a59665d32c61ae5d78a3c9d6c9ccb1c7ff19ee6b5b4ce71f8160db7
+README 최적 조합: t148/ckpt_006500.pt + config_t148.yaml + C++ PP,
+  Berlin / 장애물 5 / gap=true / hold_bonus=200 / m_l1=.40 /
+  max_lat_acc=16 / brake_decel=3 / lat_err_coeff=0, 랩타임 10.5초~.
+이 모델과 설정 파일은 조사한 저장소 이력, 원격 브랜치, Releases, Actions
+아티팩트에 없었다. 공유 폴더의 기존 다운로드에서도 찾지 못했다.
+사용자가 말한 장애물 9개·20바퀴·평균 13초와 동일한 실행은 재현하지 못했다.
+따라서 p60 실험은 '현재 공유된 코드/모델에 대한 진단'이다.
+README의 PP 숫자만 p60에 적용해도 t148 시스템을 재현한 것이 아니다.
+
+2. 실제 실행 구조
+
+NN: 90빔 LiDAR CNN + 속도/가속도/명령 이력/로컬 레이스라인 입력.
+평균과 log 표준편차 head는 각각 20개 출력(10개 링 × theta,v).
+반지름은 0.4 * 1.3^i m. 0.4m부터 약 4.2418m까지이며 간격이 일정하지 않다.
+NN 평균 주위에 경로를 샘플링 → PathCost → softmax(-cost/lambda) → 가중평균.
+gap=true이면 LiDAR 덩어리의 좌/우 통과 방식별로 그룹을 나누어 평균한 뒤
+그룹 경로를 재평가한다. 기존 그룹 유지에 hold_bonus를 적용할 수 있다.
+--cpp-pp 모드에서 MPPI는 /local_waypoints만 발행하고 실제 제어는 C++ PP가 한다.
+즉 현재 코드는 시간별 조향/가속 입력을 동역학 rollout하는 표준 MPPI와 다르다.
+공간 경로의 비용 가중 샘플링 구조에 원 논문의 아이디어를 적용하는 연구다.
+이 코드에 원 논문의 안정성/최적성 보장이 자동으로 성립하지 않는다.
+
+main 기본: K=256, smooth, sigma_min=[.25,.5], 체크포인트 lambda=1.
+fast.yaml의 K=128, smooth_vshift, lambda=2 등의 설정은 별도 조건이다.
+서로 다른 설정을 섞은 뒤 모두 '원본 MPPI'라고 부르면 안 된다.
+
+학습 흐름:
+  warm start는 레이스라인 지도학습이며, distill은 샘플링한 teacher 경로를
+  비용 가중 평균하여 mean/diagonal variance를 학습한다. teacher에는
+  무노이즈 평균 후보도 포함된다. 다른 학습 경로에는 샘플 비용을 통한
+  미분과 entropy 항이 있다. on-policy 상태 풀 갱신도 사용한다.
+  따라서 sampler를 바꾸면 다음 상태/teacher/variance 타깃도 바뀔 수 있다.
+  공유된 p60 체크포인트만으로 원 학습의 모든 설정을 복원할 수는 없다.
+이번 실험에서는 재학습하지 않았다. 모델 가중치와 기존 레이스라인을 유지했다.
+
+3. 기존 smooth noise의 수학적 성질
+
+한 채널에서 z_j ~ N(0,1), e_i = sum_{j<=i}(z_j)/sqrt(n), i=1..n.
+Cov(e_i,e_j)=min(i,j)/n, Var(e_i)=i/n.
+따라서 NN이 내는 sigma_i를 곱한 실제 표준편차는 sigma_i*sqrt(i/n)이다.
+NN의 sigma를 곧바로 링별 최종 탐색 표준편차로 해석하면 안 된다.
+smooth_vshift의 속도 채널은 (shared_shift + smooth_v)/sqrt(2),
+공분산은 (ones + C_smooth)/2이고 분산은 (1+i/n)/2이다.
+
+10링 smooth 공분산은 상위 3개 고유모드가 전체 분산의 약 93.978%를 가진다.
+참여율 기반 effective rank는 1.486이지만 수학적 rank는 10이다.
+기존 방식도 이미 강하게 상관된 노이즈이므로 'iid 20차원보다 저차원이라
+무조건 크게 개선'이라는 설명은 현재 기준선에 맞지 않는다.
+
+4. 논문 검토와 현재 변형의 구분
+
+[LP-MPPI]
+Piotr Kicki, arXiv:2503.11717v3 (2026-02-03), ICRA 2026.
+https://arxiv.org/html/2503.11717v3
+원문: 제어 시퀀스 perturbation에 Butterworth 저역통과 필터를 적용한다.
+실제 F1TENTH 실험이 있으나 Berlin 9장애물/20바퀴 검증과 같지 않다.
+현재 변형: r_i 간 실제 거리에 대한 필터 공분산을 만든다. 단위는 cycles/m.
+시간 Hz를 링 번호에 그대로 적용하지 않는다. 먼저 균일 공간 격자의 필터
+impulse autocorrelation을 계산하고 |r_i-r_j|에서 보간한 뒤 Cholesky factor를
+구한다. 행을 정규화하고 sqrt(i/n)를 곱해 기존 marginal variance를 보존한다.
+sampling.py가 담당하며 factor는 제어 시작 전에 준비/캐시한다.
+한계: NN mean 자체가 꺾여 있으면 residual LP만으로 mean을 고치지 못한다.
+행별 정규화와 NN의 링별 sigma가 최종 스펙트럼을 바꾸므로 차단 주파수는
+원 논문과 같은 최종 제어 신호의 차단 주파수가 아니다.
+과도한 평활화는 가까운 장애물을 급히 피할 자유도를 줄일 수 있다.
+
+[Laguerre-MPPI]
+Tahori 등, arXiv:2611.24106v1 (2026-11-18).
+https://arxiv.org/html/2611.24106v1
+원문: 이산 시간 Laguerre 기저 계수 공간에서 MPPI를 수행한다.
+선형-이차/무한 샘플 등의 제한된 가정에서 안정성을 논의한다.
+현재 변형: exp(-r/(2L))*Laguerre_j(r/L)를 불균일 공간 링에서 평가하고
+행 정규화 후 sqrt(i/n)를 곱한다. 원문의 이산 시간 제어기가 아니다.
+mean은 유지하고 residual 계수만 샘플링하는 실험이다.
+4기저/채널이면 독립 잠재변수는 8개이며 smooth_vshift는 shared speed 1개가
+추가되어 9개이다. 출력 경로/비용 계산은 여전히 10링이므로 연산이 60%
+감소한다고 말할 수 없다. 저차원 기저의 표현 오차도 평가해야 한다.
+기저가 부족하면 급격한 회피 형상을 못 만든다. factor의 rank가 낮으므로
+전체 covariance와 원 Gaussian 분포의 support까지 일치시킬 수는 없다.
+
+[추가로 시험한 아이디어]
+ProxPI, arXiv:2609.00941v1 (2026-09-01)
+https://arxiv.org/html/2609.00941v1
+원문 아이디어: 매번 learned prior로 탐색 중심을 덮어쓰는 대신 nominal을
+유지하고 policy를 soft proximity cost로 넣는다.
+현재 변형: 직전 경로를 세계 좌표에 보관하고 현재 추정 pose로 SE(2)
+재투영한 뒤 새 링과 선분/원의 교점을 구한다. 시간 스텝처럼 링 인덱스를
+한 칸씩 미는 방법을 사용하지 않는다. NN sigma는 유지하며 NN mean에
+대한 정규화 제곱 오차를 .02 가중치의 비용으로 참고한다.
+초기 경로 형상은 이미 사용하는 레이스라인, 초기 속도는 NN 출력이다.
+그룹 유지 판단에도 현재 좌표로 재투영한 경로를 쓸 수 있게 분리했다.
+이는 시간 제어 ProxPI의 공간 변형이며 새 이론적 보장을 주장하지 않는다.
+
+Halton-MPPI, Drones 10(2):96, 2026-01-29
+https://doi.org/10.3390/drones10020096
+원문은 Halton + OU perturbation이다. 여기서는 Sobol/Halton inverse-Gaussian
+샘플에 기존 Brownian transform을 적용하는 대조 실험을 구현했다.
+fixed bank 재사용은 별도 자체 변형이고 원문 재현이라 부르지 않는다.
+
+pi-MPPI, arXiv:2504.10962
+https://arxiv.org/abs/2504.10962
+입력의 제약 투영 아이디어를 참고해 별도 곡률 투영 실험도 구현했다.
+현재의 평면 경로 LS/곡률 투영은 원문의 고정익 제어/신경망 투영과 다르다.
+속도는 바꾸지 않지만 waypoint 곡률/조향 변화율의 엄밀한 보장은 없다.
+
+5. NN 호환성 및 distribution shift
+
+샘플 = mu + diag(sigma) A z, Cov = diag(sigma) A A^T diag(sigma).
+현재 LP/Laguerre 변형은 diag(A A^T)를 기존과 맞추지만 비대각 성분은 바뀐다.
+즉 분산 정합은 공분산/분포 정합이나 기존 NN의 최적 동작을 보장하지 않는다.
+필터를 sigma 뒤에 곱하면 이 링별 분산 정합도 일반적으로 깨진다.
+따라서 A z를 먼저 생성하고 마지막에 기존 NN sigma를 곱한다.
+
+향후 완화 설계:
+  (a) 동결 NN 대조 실험부터 진행하고 sigma/mean/비용 설정을 함께 튜닝하지 않는다.
+  (b) 전체 공분산과 near/far 탐색 폭을 로그로 비교한다.
+  (c) 필요하면 새 residual에 원 smooth residual을 독립 혼합한다.
+      e = sqrt(1-eta)*e_new + sqrt(eta)*e_old.
+      양쪽 marginal이 같으면 marginal을 유지하면서 eta>0에서 full rank가 된다.
+      다만 이 경우 독립 잠재 차원을 8개로 줄였다고 주장하면 안 된다.
+  (d) 동결 모델에서 유망함이 확인된 뒤에만 새 teacher 분포로 fine-tuning한다.
+      출력 체크포인트는 새 파일로 저장하고 원본을 절대 덮어쓰지 않는다.
+  (e) 원 코드의 비용 기반 softmax를 유지한 현재 실험을 정확한 importance
+      correction을 갖춘 표준 IT-MPPI와 동일시하지 않는다.
+
+6. 제어기 결합에서 추가로 확인한 문제
+
+planner 기본 cost의 robust 곡률과 ROS가 PP에 전달하는 3점 곡률의 기하가 다르다.
+후자는 base 원점 및 LiDAR offset .27m를 포함하고 근거리 점도 사용한다.
+그래서 planner가 낮은 비용으로 본 경로도 PP의 preview 감속 대상일 수 있다.
+어느 계산이 무조건 틀렸다는 의미는 아니며 인터페이스 일관성의 문제다.
+controller_cost.py에서는 실제 웨이포인트 곡률을 curvature/lat_accel 비용에
+대입하는 실험을 분리했다. 기존 비용 가중치와 PP 속도 제한은 유지한다.
+NN 재학습이나 속도 상향 효과와 알고리즘 효과를 섞지 않기 위한 구성이다.
+
+7. 수정 파일과 전환 방식
+
+mppi_noise/sampling.py, quasi.py: 실제 반지름 기반 residual / QMC 생성.
+mppi_noise/proximal.py: SpatialNominal.center/commit, ProximalCost.
+mppi_noise/controller_cost.py: controller_curvature, ControllerMatchedCost.
+mppi_noise/projection.py: 실험용 경로 투영, 최종 비용 비증가일 때만 적용.
+mppi_planner/mppi_sampling.py: 기존 문자열 분기 유지, dict 설정일 때만 새 sampler.
+mppi_planner/planner.py: 비용/nominal/그룹 유지/투영을 opt-in 연결.
+mppi_planner/environment.py: 이미 쓰는 추정 pose를 metadata로 추가. NN 입력은 동일.
+mppi_planner/ros_node.py: --sampling-config YAML 옵션과 factor 사전 준비.
+mppi_base_planner/mppi_sampling.py, train.py: 기본 LP/Lag/QMC의 teacher 연동.
+mppi_base_planner/evaluate.py: 기본 sampler 지원. 런타임 전용 nominal/controller
+  cost/projection/anchor 설정은 미지원 오류로 명시하여 다른 알고리즘을 조용히
+  평가하는 일을 막았다. 기본 구현 전부가 학습 파이프라인에 연결된 것은 아니다.
+새 YAML을 생략하면 기존 실행이다. checkpoint.pt, 글로벌 레이스라인, 원 CPP
+패치, 시뮬레이터 및 race manager 코드는 이번 개선으로 변경하지 않았다.
+
+8. 실험 해석 원칙
+
+experiments/screen_cpp.py는 원본 수업 물리 및 장애물 생성기를 import한다.
+실제 main CPP 클래스를 복사본에만 패치/컴파일한다. Python PP 포트의 제어
+루프를 대신 쓰지 않는다. 물리 100Hz, 경로 20Hz, CPP 40Hz(2/3 tick 교대).
+ROS Wpnt 생성과 숫자 어댑터는 verify_ros_geometry.py에서 별도로 검사한다.
+이 검사는 ROS 메시지 변환의 일치이며 ROS 전체 노드 주행 검증은 아니다.
+
+현재 진단은 GT pose/속도 입력, ROS 통신 없음, 첫 접촉 시 즉시 종료한다.
+실제 공식 평가의 '충돌 후 정지'보다 엄격한 중단 기준이다.
+시작은 waypoint 5이며 진단용 초기 조건이지 주행 정책의 구간 하드코딩이 아니다.
+장애물은 원본 생성기에 9개를 요청하고 실제 배치 개수를 전부 저장한다.
+9개 요청이 매 바퀴 정확히 9개라는 뜻은 아니다. 생성기 제약을 바꾸지 않는다.
+seed, 모델/설정/소스 SHA256, 모든 실패, 전체 trace, 조향 명령 변화량, ESS,
+계산시간 P95, cost 제약 통과 비율을 기록한다. 이 비율은 실제 물리적 유효성
+증명이 아니며, global raceline offset은 local path 추종 오차가 아니다.
+돌다 충돌한 실행의 완주한 바퀴 평균은 '20바퀴 평균'이 아니다.
+조향 지표도 서로 다른 주행 구간/속도에서 얻은 전체 RMS만으로 향상률을
+주장하지 않는다. 같은 구간·동일 속도 조건의 비교가 추가로 필요하다.
+
+개발 시드 2026에서 readme PP + 경로 유지 방식이 12.42,12.46초를 기록했지만
+3번째 바퀴에서 벽에 접촉했다. 이를 13초 목표 달성으로 계산하지 않았다.
+후속 frozen_main_v1은 미사용 시드 30103/30104/30105를 고정하여 6방법을
+각각 20바퀴 목표로 평가했다. 자세한 수치는 evidence/에 전부 남긴다.
+main PP(횡가속도 제한 4.8)에서 baseline clean laps는 0/0/0,
+경로 유지+PP 곡률+Laguerre 조합은 7/11/3이었다. 후자는 완주한 바퀴 평균이
+각 15.33/15.63/15.51초이고 모두 이후 접촉했다. 20바퀴 완주는 0/3이다.
+같은 시드에 README PP 숫자(16/3/.40/0)를 적용한 frozen_readme_v1에서는
+6방법 × 3시드 = 18실행 모두 첫 바퀴를 완주하지 못했다.
+두 프로파일 합계 36실행 중 20바퀴 목표를 달성한 실행은 0이다.
+따라서 저속 제어기 조건의 개선 단서는 있지만 고속 목표/배치 일반화는
+실패했다. 조향 변화량이 낮아도 이 실패를 성능 향상으로 덮을 수 없다.
+
+9. 우선순위 및 다음 검증 단계
+
+1순위: 팀의 실제 최신 모델·설정·제어기와 동일한 기준 실행을 확보/재현.
+       현재 main의 p60을 t148라고 부르지 않는다. 기준 자체가 재현되지 않은
+       채로 13초 대비 개선률을 발표하지 않는다.
+2순위: LP 단독 vs Laguerre 단독을 같은 NN/비용/PP/샘플수에서 비교.
+       구현/호환 난도는 LP가 낮고 Laguerre는 급회피 표현력 리스크가 크다.
+       시간/공간 변형을 명확히 하면 두 방법 모두 실험 적용은 가능하다.
+3순위: 이전 경로 유지와 PP 곡률 일치의 기여를 ablation으로 분리.
+       잠재적으로 더 직접적인 원인이지만, noise-only 개선과는 다른 주장이다.
+4순위: 동결 검증을 통과한 후보만 반복 시드/64·128·256 샘플 비교.
+       complete run의 평균/최단 시간, 연속 무충돌 랩, 충돌/정지/타임아웃을
+       모두 보고한다. planning P95>50ms이면 20Hz 지연 위험을 평가한다.
+5순위: ROS 전체 노드, PF/EKF 추정 pose 및 센서 노이즈, 단일 MPPI+단일 PP로
+       검증한다. 심한 pose 점프/재시작 시 nominal reset도 보완해야 한다.
+6순위: 개선이 반복 확인된 뒤 fine-tuning 또는 환경에 따른 cutoff 적응.
+       공간 cutoff는 cycles/m이며 속도에 따른 시간 주파수는 v*cutoff이다.
+       곡률/장애물로 적응할 때 필터 전환으로 covariance가 급변하지 않게 한다.
+       adaptive horizon은 NN 출력/레이스라인 입력 범위를 바꾸므로 별도 단계다.
+
+10. 최종 공지에 맞춘 평가 계획
+
+사용자의 장애물 9개·20바퀴·평균 13초 미만은 내부 스트레스 목표이다.
+공식 평가는 Berlin 장애물 1/3/5개, 공통 비공개 seed, 각 3분 또는 10바퀴,
+best lap과 연속 conflict-free lap의 순위를 합산한다. run 사이 설정 변경 금지.
+주행 GT 사용은 감점 대상이며 IMU/Odom에도 미공개 노이즈가 있다.
+지금의 GT/동기식 진단을 공식 제출 성과로 쓰면 안 된다.
+최종 후보는 동일한 NN/설정 하나로 1/3/5 조건을 모두 평가해야 한다.
+실험 결과가 채택되지 않으면 미채택 중간 연구임을 표시하고 팀 동의를 얻어
+최종 이미지에 포함한다. 이번 브랜치 연구를 main 최종 코드로 자동 병합하지 않는다.

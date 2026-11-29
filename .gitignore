@@ -25,4 +25,5 @@ roslog/
 *.md
 !/README.md
 !/tln_planner/README.md
+!/mppi_noise/README.md
 tuning/specs/

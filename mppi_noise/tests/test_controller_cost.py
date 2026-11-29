@@ -16,7 +16,7 @@ def load_module(name,path):
 
 
 class ControllerGeometryTests(unittest.TestCase):
-    def test_curvature_matches_actual_ros_waypoint_conversion(self):
+    def test_curvature_matches_python_waypoint_geometry_port(self):
         port=load_module('test_team_pp_geometry',ROOT/'mppi_base_planner/cpp_pure_pursuit.py')
         radii=torch.tensor(.4*1.3**np.arange(10),dtype=torch.float64)
         sample=torch.randn((1,1,10,2),generator=torch.Generator().manual_seed(14),dtype=torch.float64)*.04
