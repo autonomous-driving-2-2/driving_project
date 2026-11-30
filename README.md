@@ -51,6 +51,7 @@ colcon build --packages-select controller_cpp stack_master --symlink-install
 cd ~/forza_ws/race_stack
 git checkout bfba899 -- controller_cpp/CMakeLists.txt controller_cpp/package.xml
 rm -f controller_cpp/include/mppi_tracker.hpp controller_cpp/include/clearance_grid.hpp \
+      controller_cpp/include/raceline_avoider.hpp controller_cpp/include/hybrid_astar.hpp \
       controller_cpp/src/mppi_controller_node.cpp controller_cpp/launch/mppi_controller_launch.xml
 git apply ../patches/controller_mppi.patch
 ```
