@@ -1,8 +1,40 @@
+diff --git a/particle_filter/package.xml b/particle_filter/package.xml
+index 7a17dd9..9ac2595 100755
+--- a/particle_filter/package.xml
++++ b/particle_filter/package.xml
+@@ -13,6 +13,7 @@
+   <depend>sensor_msgs</depend>
+   <depend>std_msgs</depend>
+   <depend>nav_msgs</depend>
++  <depend>f110_msgs</depend>
+   <depend>nav2_lifecycle_manager</depend>
+   <depend>nav2_msgs</depend>
+   <depend>nav2_map_server</depend>
 diff --git a/particle_filter/particle_filter/particle_filter.py b/particle_filter/particle_filter/particle_filter.py
-index 1b90f17..43c06a3 100755
+index 1b90f17..2ffd119 100755
 --- a/particle_filter/particle_filter/particle_filter.py
 +++ b/particle_filter/particle_filter/particle_filter.py
-@@ -126,6 +126,7 @@ class ParticleFiler(Node):
+@@ -27,6 +27,7 @@ from rclpy.node import Node
+ # libraries
+ import numpy as np
+ import range_libc
++from f110_msgs.msg import WpntArray
+ import time
+ from threading import Lock
+ from particle_filter import utils as Utils
+@@ -85,6 +86,11 @@ class ParticleFiler(Node):
+         self.declare_parameter('motion_dispersion_theta')
+         self.declare_parameter('scan_topic')
+         self.declare_parameter('odometry_topic')
++        # 'global': spread over the whole free map (original). 'raceline': spread around the
++        # published raceline, inside its track bounds, heading roughly along it. Map data only.
++        self.declare_parameter('init_mode', 'raceline')
++        self.declare_parameter('init_heading_spread', 0.8)
++        self.declare_parameter('init_candidates', 60000)
+ 
+         # parameters
+         self.ANGLE_STEP           = self.get_parameter('angle_step').value
+@@ -126,6 +132,7 @@ class ParticleFiler(Node):
          self.range_method = None
          self.last_time = None
          self.last_stamp = None
@@ -10,7 +42,20 @@ index 1b90f17..43c06a3 100755
          self.first_sensor_update = True
          self.state_lock = Lock()
  
-@@ -286,7 +287,7 @@ class ParticleFiler(Node):
+@@ -185,6 +192,12 @@ class ParticleFiler(Node):
+             '/initialpose',
+             self.clicked_pose,
+             1)
++        self.init_mode = self.get_parameter('init_mode').value
++        self.raceline_initialized = False
++        self.pending_raceline = None
++        if self.init_mode == 'raceline':
++            self.raceline_sub = self.create_subscription(
++                WpntArray, '/global_waypoints', self.raceline_init_cb, 1)
+         self.click_sub = self.create_subscription(
+             PointStamped,
+             '/clicked_point',
+@@ -286,7 +299,7 @@ class ParticleFiler(Node):
          if self.pose_pub.get_subscription_count() > 0 and isinstance(self.inferred_pose, np.ndarray):
              # Publish the inferred pose for visualization
              ps = PoseStamped()
@@ -19,9 +64,104 @@ index 1b90f17..43c06a3 100755
              ps.header.frame_id = 'map'
              ps.pose.position.x = self.inferred_pose[0]
              ps.pose.position.y = self.inferred_pose[1]
-@@ -712,6 +713,9 @@ class ParticleFiler(Node):
+@@ -419,6 +432,89 @@ class ParticleFiler(Node):
+         self.particles[:,2] = Utils.quaternion_to_angle(pose.orientation) + np.random.normal(loc=0.0,scale=0.4,size=self.MAX_PARTICLES)
+         self.state_lock.release()
+ 
++    def raceline_init_cb(self, msg):
++        '''Store the first raceline; the particles are placed at the next update, once a scan exists.'''
++        if self.raceline_initialized or self.pending_raceline is not None or len(msg.wpnts) < 10:
++            return
++        self.pending_raceline = msg.wpnts
++
++    def raceline_candidates(self, wpnts, n):
++        '''
++        Draw n laser poses around the raceline: arc position uniform over the lap, lateral offset
++        uniform within the waypoint track bounds, heading = raceline heading +- spread.
++        Candidates outside the free map are dropped and redrawn.
++        '''
++        x = np.array([w.x_m for w in wpnts])
++        y = np.array([w.y_m for w in wpnts])
++        psi = np.array([w.psi_rad for w in wpnts])
++        d_left = np.array([max(w.d_left, 0.0) for w in wpnts])
++        d_right = np.array([max(w.d_right, 0.0) for w in wpnts])
++        spread = float(self.get_parameter('init_heading_spread').value)
++        states = np.zeros((0, 3))
++        for _ in range(20):
++            i = np.random.randint(0, len(x), size=2 * n)
++            off = np.random.uniform(-d_right[i], d_left[i])
++            cand = np.zeros((len(i), 3))
++            cand[:, 0] = x[i] - off * np.sin(psi[i])
++            cand[:, 1] = y[i] + off * np.cos(psi[i])
++            cand[:, 2] = psi[i] + np.random.uniform(-spread, spread, size=len(i))
++            states = np.vstack([states, cand[self.in_free_space(cand)]])
++            if len(states) >= n:
++                break
++        return states[:n]
++
++    def score_poses(self, poses, obs):
++        '''Sensor-model likelihood of each pose for one scan (any number of poses).'''
++        num_rays = self.downsampled_angles.shape[0]
++        queries = np.ascontiguousarray(poses, dtype=np.float32)
++        ranges = np.zeros(num_rays * len(poses), dtype=np.float32)
++        weights = np.zeros(len(poses), dtype=np.float64)
++        self.range_method.calc_range_repeat_angles(queries, self.downsampled_angles, ranges)
++        self.range_method.eval_sensor_model(obs, ranges, weights, num_rays, len(poses))
++        return weights
++
++    def initialize_along_raceline(self, wpnts, obs):
++        '''
++        One-shot relocalization from map data and the current scan: score many candidate poses
++        around the raceline, then fill the particle set from the best ones. Too few particles
++        spread over the whole lap would leave the true pose unsampled.
++        '''
++        n_cand = int(self.get_parameter('init_candidates').value)
++        cand = self.raceline_candidates(wpnts, n_cand)
++        if len(cand) < self.MAX_PARTICLES:
++            self.get_logger().warn('raceline init: too few free-space candidates, using global init')
++            self.initialize_global()
++            return
++        t0 = time.time()
++        w = self.score_poses(cand, obs)
++        # Refine: jitter the best candidates and score again.
++        top = cand[np.argsort(-w)[:self.MAX_PARTICLES // 4]]
++        jitter = np.repeat(top, 4, axis=0)
++        jitter[:, 0] += np.random.normal(0.0, 0.05, len(jitter))
++        jitter[:, 1] += np.random.normal(0.0, 0.05, len(jitter))
++        jitter[:, 2] += np.random.normal(0.0, 0.03, len(jitter))
++        jitter = jitter[self.in_free_space(jitter)]
++        pool = np.vstack([top, jitter])
++        wp = self.score_poses(pool, obs)
++        best = pool[np.argsort(-wp)[:self.MAX_PARTICLES]]
++        self.particles = best.copy()
++        self.weights = np.ones(len(best)) / float(len(best))
++        b = best[0]
++        self.get_logger().info(f'RACELINE INITIALIZATION: {len(cand)} candidates scored in '
++                               f'{time.time() - t0:.2f}s, best laser pose ({b[0]:.2f}, {b[1]:.2f}, {b[2]:.2f})')
++
++    def in_free_space(self, states):
++        '''True for world-frame states whose cell lies in the permissible (free) map region.'''
++        grid = states.copy()
++        Utils.world_to_map(grid, self.map_info)
++        col = np.round(grid[:, 0]).astype(int)
++        row = np.round(grid[:, 1]).astype(int)
++        h, w = self.permissible_region.shape
++        ok = (col >= 0) & (col < w) & (row >= 0) & (row < h)
++        free = np.zeros(len(states), dtype=bool)
++        free[ok] = self.permissible_region[row[ok], col[ok]] == 1
++        return free
++
+     def initialize_global(self):
+         '''
+         Spread the particle distribution over the permissible region of the state space.
+@@ -711,7 +807,14 @@ class ParticleFiler(Node):
+ 
                  t1 = time.time()
                  observation = np.copy(self.downsampled_ranges).astype(np.float32)
++                if self.pending_raceline is not None:
++                    self.initialize_along_raceline(self.pending_raceline, np.copy(observation))
++                    self.pending_raceline = None
++                    self.raceline_initialized = True
                  action = np.copy(self.odometry_data)
 +                # The particles describe the car at the odometry sample that ended this motion
 +                # step, not at the time the update finishes; stamp the estimate accordingly.
