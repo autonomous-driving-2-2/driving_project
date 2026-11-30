@@ -1309,7 +1309,7 @@ index 0000000..c0b2d87
 +}  // namespace tracking
 diff --git a/controller_cpp/launch/mppi_controller_launch.xml b/controller_cpp/launch/mppi_controller_launch.xml
 new file mode 100644
-index 0000000..a9b5877
+index 0000000..1b6d4ca
 --- /dev/null
 +++ b/controller_cpp/launch/mppi_controller_launch.xml
 @@ -0,0 +1,106 @@
@@ -1347,7 +1347,7 @@ index 0000000..a9b5877
 +  <arg name="anchor_obstacle_range" default="6.0"/>
 +  <arg name="hold_on_last_plan" default="false"/>
 +  <arg name="avoid_max_curvature" default="1.2"/>
-+  <arg name="avoid_soft_clearance" default="0.60"/>
++  <arg name="avoid_soft_clearance" default="0.70"/>
 +  <arg name="path_weight" default="30.0"/>
 +  <arg name="temperature" default="0.5"/>
 +  <arg name="acceleration_weight" default="0.1"/>
