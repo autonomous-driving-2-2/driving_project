@@ -11,18 +11,21 @@ index 7a17dd9..9ac2595 100755
    <depend>nav2_msgs</depend>
    <depend>nav2_map_server</depend>
 diff --git a/particle_filter/particle_filter/particle_filter.py b/particle_filter/particle_filter/particle_filter.py
-index 1b90f17..f515f4e 100755
+index 1b90f17..3ec55fa 100755
 --- a/particle_filter/particle_filter/particle_filter.py
 +++ b/particle_filter/particle_filter/particle_filter.py
-@@ -27,6 +27,7 @@ from rclpy.node import Node
+@@ -25,8 +25,10 @@ import rclpy
+ from rclpy.node import Node
+ 
  # libraries
++import math
  import numpy as np
  import range_libc
 +from f110_msgs.msg import WpntArray
  import time
  from threading import Lock
  from particle_filter import utils as Utils
-@@ -85,6 +86,11 @@ class ParticleFiler(Node):
+@@ -85,6 +87,18 @@ class ParticleFiler(Node):
          self.declare_parameter('motion_dispersion_theta')
          self.declare_parameter('scan_topic')
          self.declare_parameter('odometry_topic')
@@ -31,10 +34,17 @@ index 1b90f17..f515f4e 100755
 +        self.declare_parameter('init_mode', 'raceline')
 +        self.declare_parameter('init_heading_spread', 0.8)
 +        self.declare_parameter('init_candidates', 60000)
++        # 'tum' (SynPF / TUM model, motion-scaled noise) or 'default' (fixed noise, original).
++        self.declare_parameter('motion_model', 'default')
++        self.declare_parameter('alpha_1_tum', 0.5)    # rotation -> rotation noise
++        self.declare_parameter('alpha_2_tum', 0.015)  # translation -> rotation noise (inverse)
++        self.declare_parameter('alpha_3_tum', 1.0)    # translation -> translation noise
++        self.declare_parameter('alpha_4_tum', 0.1)    # rotation -> translation noise
++        self.declare_parameter('lam_thresh', 0.1)     # min translation for the inverse term
  
          # parameters
          self.ANGLE_STEP           = self.get_parameter('angle_step').value
-@@ -126,6 +132,7 @@ class ParticleFiler(Node):
+@@ -126,6 +140,7 @@ class ParticleFiler(Node):
          self.range_method = None
          self.last_time = None
          self.last_stamp = None
@@ -42,7 +52,7 @@ index 1b90f17..f515f4e 100755
          self.first_sensor_update = True
          self.state_lock = Lock()
  
-@@ -185,6 +192,12 @@ class ParticleFiler(Node):
+@@ -185,6 +200,12 @@ class ParticleFiler(Node):
              '/initialpose',
              self.clicked_pose,
              1)
@@ -55,7 +65,7 @@ index 1b90f17..f515f4e 100755
          self.click_sub = self.create_subscription(
              PointStamped,
              '/clicked_point',
-@@ -276,6 +289,7 @@ class ParticleFiler(Node):
+@@ -276,6 +297,7 @@ class ParticleFiler(Node):
          
          return
  
@@ -63,7 +73,7 @@ index 1b90f17..f515f4e 100755
      def visualize(self):
          '''
          Publish various visualization messages.
-@@ -286,7 +300,7 @@ class ParticleFiler(Node):
+@@ -286,7 +308,7 @@ class ParticleFiler(Node):
          if self.pose_pub.get_subscription_count() > 0 and isinstance(self.inferred_pose, np.ndarray):
              # Publish the inferred pose for visualization
              ps = PoseStamped()
@@ -72,7 +82,7 @@ index 1b90f17..f515f4e 100755
              ps.header.frame_id = 'map'
              ps.pose.position.x = self.inferred_pose[0]
              ps.pose.position.y = self.inferred_pose[1]
-@@ -419,6 +433,94 @@ class ParticleFiler(Node):
+@@ -419,6 +441,94 @@ class ParticleFiler(Node):
          self.particles[:,2] = Utils.quaternion_to_angle(pose.orientation) + np.random.normal(loc=0.0,scale=0.4,size=self.MAX_PARTICLES)
          self.state_lock.release()
  
@@ -167,7 +177,73 @@ index 1b90f17..f515f4e 100755
      def initialize_global(self):
          '''
          Spread the particle distribution over the permissible region of the state space.
-@@ -695,6 +797,7 @@ class ParticleFiler(Node):
+@@ -492,6 +602,7 @@ class ParticleFiler(Node):
+         if self.RANGELIB_VAR > 0:
+             self.range_method.set_sensor_model(self.sensor_model_table)
+ 
++    # motion_model 함수의 TUM 분기는 양진우 담당 (ForzaETH SynPF에서 이식)
+     def motion_model(self, proposal_dist, action):
+         '''
+         The motion model applies the odometry to the particle distribution. Since there the odometry
+@@ -505,6 +616,9 @@ class ParticleFiler(Node):
+             - fixed random noise is not very realistic
+             - ackermann model provides bad estimates at high speed
+         '''
++        if self.get_parameter('motion_model').value == 'tum':
++            self.motion_model_tum(proposal_dist, action)
++            return
+         # rotate the action into the coordinate space of each particle
+         # t1 = time.time()
+         cosines = np.cos(proposal_dist[:,2])
+@@ -519,6 +633,47 @@ class ParticleFiler(Node):
+         proposal_dist[:,1] += np.random.normal(loc=0.0,scale=self.MOTION_DISPERSION_Y,size=self.MAX_PARTICLES)
+         proposal_dist[:,2] += np.random.normal(loc=0.0,scale=self.MOTION_DISPERSION_THETA,size=self.MAX_PARTICLES)
+ 
++    # motion_model_tum 함수는 양진우 담당 (ForzaETH SynPF에서 이식)
++    def motion_model_tum(self, proposal_dist, action):
++        '''
++        Odometry motion model of SynPF (Lim et al., "Robustness Evaluation of Localization
++        Techniques for Autonomous Racing", DATE 2024), itself the TUM variant of the AMCL
++        rot1-trans-rot2 model. Adapted from https://github.com/ForzaETH/particle_filter
++        (synPF.py, MIT License, Copyright (c) 2024 ForzaETH).
++
++        Noise scales with the motion instead of being fixed per step, and the
++        translation->rotation term is inverse in the step length (a2 / max(d_trans, lam)):
++        at racing speed the car cannot turn sharply between two odometry samples, so the
++        heading spread shrinks as the car goes faster. No noise is added while standing
++        still. Reverse driving is not modelled (the race forbids it).
++
++        action = (dx, dy, dtheta) of the odometry in the car frame of the previous step.
++        '''
++        dx, dy, dtheta = float(action[0]), float(action[1]), float(action[2])
++        d_trans = math.hypot(dx, dy)
++        if d_trans < 0.01:
++            proposal_dist[:, 2] += dtheta
++            return
++        a1 = self.get_parameter('alpha_1_tum').value
++        a2 = self.get_parameter('alpha_2_tum').value
++        a3 = self.get_parameter('alpha_3_tum').value
++        a4 = self.get_parameter('alpha_4_tum').value
++        lam = self.get_parameter('lam_thresh').value
++        d_rot1 = math.atan2(dy, dx)
++        d_rot2 = math.atan2(math.sin(dtheta - d_rot1), math.cos(dtheta - d_rot1))
++        scale_rot1 = a1 * abs(d_rot1) + a2 / max(d_trans, lam)
++        scale_rot2 = a1 * abs(d_rot2) + a2 / max(d_trans, lam)
++        scale_trans = a3 * d_trans + a4 * (abs(d_rot1) + abs(d_rot2))
++        n = self.MAX_PARTICLES
++        rot1 = d_rot1 + np.random.normal(0.0, scale_rot1, n)
++        # SynPF shifts the translation mean forward by half a std: moving forward is likelier.
++        trans = d_trans + np.random.normal(scale_trans / 2.0, scale_trans, n)
++        rot2 = d_rot2 + np.random.normal(0.0, scale_rot2, n)
++        heading = proposal_dist[:, 2] + rot1
++        proposal_dist[:, 0] += trans * np.cos(heading)
++        proposal_dist[:, 1] += trans * np.sin(heading)
++        proposal_dist[:, 2] += rot1 + rot2
++
+     def sensor_model(self, proposal_dist, obs, weights):
+         '''
+         This function computes a probablistic weight for each particle in the proposal distribution.
+@@ -695,6 +850,7 @@ class ParticleFiler(Node):
          # returns the expected value of the pose given the particle distribution
          return np.dot(self.particles.transpose(), self.weights)
  
@@ -175,7 +251,7 @@ index 1b90f17..f515f4e 100755
      def update(self):
          '''
          Apply the MCL function to update particle filter state. 
-@@ -711,7 +814,14 @@ class ParticleFiler(Node):
+@@ -711,7 +867,14 @@ class ParticleFiler(Node):
  
                  t1 = time.time()
                  observation = np.copy(self.downsampled_ranges).astype(np.float32)
