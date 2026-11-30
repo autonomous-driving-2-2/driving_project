@@ -73,7 +73,9 @@ class Recorder(Node):
         lon = dx * math.cos(gh) + dy * math.sin(gh)
         lat = -dx * math.sin(gh) + dy * math.cos(gh)
         dyaw = math.atan2(math.sin(h - gh), math.cos(h - gh))
-        self.rows.append((t, gx, gy, x, y, math.hypot(dx, dy), lon, lat, dyaw, self.speed))
+        # Age of the estimate when it reaches a consumer (stamps are wall-clock in this sim).
+        age = time.time() - t
+        self.rows.append((t, gx, gy, x, y, math.hypot(dx, dy), lon, lat, dyaw, self.speed, age))
 
 
 def summarize(rows):
@@ -83,9 +85,11 @@ def summarize(rows):
     yaw = sorted(abs(r[8]) for r in rows)
     q = lambda v, p: v[min(len(v) - 1, int(len(v) * p))]
     rmse = math.sqrt(sum(r[5] ** 2 for r in rows) / len(rows))
+    age = sorted(r[10] for r in rows)
     return (f'n={len(rows)} pos_rmse={rmse:.3f}m p50={q(pos, .5):.3f} p95={q(pos, .95):.3f} '
             f'max={pos[-1]:.3f} | yaw p50={math.degrees(q(yaw, .5)):.2f}deg '
-            f'p95={math.degrees(q(yaw, .95)):.2f}deg max={math.degrees(yaw[-1]):.2f}deg')
+            f'p95={math.degrees(q(yaw, .95)):.2f}deg max={math.degrees(yaw[-1]):.2f}deg | '
+            f'age p50={1e3 * q(age, .5):.0f}ms p95={1e3 * q(age, .95):.0f}ms')
 
 
 def main():
@@ -106,7 +110,7 @@ def main():
         pass
     with open(a.out, 'w', newline='') as f:
         w = csv.writer(f)
-        w.writerow(['t', 'gt_x', 'gt_y', 'est_x', 'est_y', 'pos_err', 'lon_err', 'lat_err', 'yaw_err', 'speed'])
+        w.writerow(['t', 'gt_x', 'gt_y', 'est_x', 'est_y', 'pos_err', 'lon_err', 'lat_err', 'yaw_err', 'speed', 'age'])
         w.writerows(node.rows)
     print(summarize(node.rows))
 
