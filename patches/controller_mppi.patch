@@ -184,10 +184,10 @@ index 0000000..7bbd226
 +}  // namespace tracking
 diff --git a/controller_cpp/include/mppi_tracker.hpp b/controller_cpp/include/mppi_tracker.hpp
 new file mode 100644
-index 0000000..c98c0f9
+index 0000000..5e99c75
 --- /dev/null
 +++ b/controller_cpp/include/mppi_tracker.hpp
-@@ -0,0 +1,584 @@
+@@ -0,0 +1,599 @@
 +#pragma once
 +#include <algorithm>
 +#include <array>
@@ -515,6 +515,20 @@ index 0000000..c98c0f9
 +  double obstacle_clearance(const State& state,const std::vector<Point>& obstacles) const {
 +    return distance(state,obstacles,false);
 +  }
++  // Where the car will be when a command sent now takes effect: the
++  // simulator applies commands ~20-40 ms late (replaying logged commands
++  // through this model fit best with that delay: 5.5 -> 4.0 cm, 0.059 ->
++  // 0.039 rad after 0.5 s). Planning from the delayed state keeps the
++  // prediction aligned with what the car will actually do.
++  State predict(State state, double steer_cmd, double speed_cmd, double t) const {
++    while (t > 1e-6) {
++      const double h=std::min(0.02,t);
++      const double kp=speed_cmd>=state.speed ? 10.0*9.51/20.0 : 10.0*9.51/5.0;
++      Control u{std::clamp(kp*(speed_cmd-state.speed),-9.51,9.51),steer_cmd};
++      state=step_for(state,u,h); t-=h;
++    }
++    return state;
++  }
 + private:
 +  double servo_gain(double speed,bool accelerating) const {
 +    // The simulator recomputes its proportional speed servo every 10 ms.
@@ -623,9 +637,10 @@ index 0000000..c98c0f9
 +    return {std::clamp(gain*(target_speed-state.speed),-p_.braking,acceleration_limit(state,steering)),
 +      std::clamp(steering,-p_.max_steer,p_.max_steer)};
 +  }
-+  State step(State state, Control control) const {
++  State step(State state, Control control) const { return step_for(state,control,p_.dt); }
++  State step_for(State state, Control control, double total) const {
 +    control.acceleration=std::clamp(control.acceleration,-p_.braking,acceleration_limit(state,control.steer));
-+    const double dt=p_.dt/2.0;
++    const double dt=total/2.0;
 +    // F1TENTH single-track model. Implicit lateral integration remains stable
 +    // near the 0.5 m/s kinematic/dynamic transition.
 +    for (int substep=0;substep<2;++substep) {
@@ -774,10 +789,10 @@ index 0000000..c98c0f9
 +}
 diff --git a/controller_cpp/include/raceline_avoider.hpp b/controller_cpp/include/raceline_avoider.hpp
 new file mode 100644
-index 0000000..c0b2d87
+index 0000000..9dc227f
 --- /dev/null
 +++ b/controller_cpp/include/raceline_avoider.hpp
-@@ -0,0 +1,529 @@
+@@ -0,0 +1,539 @@
 +#pragma once
 +// Raceline-relative lateral-offset search (dynamic programming over stations).
 +//
@@ -813,6 +828,7 @@ index 0000000..c0b2d87
 +  double soft_clearance{0.50};  // preferred capsule clearance [m]
 +  double wall_soft_clearance{-1.0};
 +  double anchor_tolerance{0.0};   // >0: start the plan from the previous plan within this of the car // preferred clearance to map walls (<0: same as soft_clearance)
++  double tight_curve_speed{0.0}, tight_curve_margin{0.25}; // >0: speed cap where driven curvature is within margin of the bound
 +  double w_hidden{20.0};        // narrow AND not yet visible: may be a dead end
 +  double max_curvature{1.2};    // path curvature bound from lateral motion [1/m]
 +  double w_curvature{0.5};
@@ -1219,6 +1235,15 @@ index 0000000..c0b2d87
 +      // detour entered at 4.5 m/s in a tight corner lost its only escape
 +      // within 0.2 s (seed 23); slowing for the bend keeps it followable.
 +      double v_curv = p_.max_speed;
++      // Near the curvature bound the route is pinned (no slack left), so a
++      // few cm of tracking lag make the next plan infeasible (seed 320
++      // hairpin). Enter such stations slowly so the car stays on the plan.
++      if (p_.tight_curve_speed > 0 && k >= 1 && k + 1 <= reached) {
++        const double dd = (d[k+1] - 2.0*d[k] + d[k-1])/(p_.station*p_.station);
++        const double rl = kappa_rl[k]/std::max(0.3, 1.0 - kappa_rl[k]*d[k]);
++        // Only on detours: the plain raceline's own hairpin is not pinned.
++        if (std::abs(d[k]) > 0.05 && std::abs(rl + dd) > p_.max_curvature - p_.tight_curve_margin) v_curv = std::min(v_curv, p_.tight_curve_speed);
++      }
 +      if (p_.detour_lateral_acc > 0) {
 +        const int ka = std::max(0, k-2), kb = std::min(reached, k+2);
 +        if (kb - ka >= 2) {
@@ -1309,10 +1334,10 @@ index 0000000..c0b2d87
 +}  // namespace tracking
 diff --git a/controller_cpp/launch/mppi_controller_launch.xml b/controller_cpp/launch/mppi_controller_launch.xml
 new file mode 100644
-index 0000000..1b6d4ca
+index 0000000..a229529
 --- /dev/null
 +++ b/controller_cpp/launch/mppi_controller_launch.xml
-@@ -0,0 +1,106 @@
+@@ -0,0 +1,110 @@
 +<launch>
 +  <arg name="max_speed" default="8.5"/>
 +  <arg name="map_name" default="berlin"/>
@@ -1337,7 +1362,7 @@ index 0000000..1b6d4ca
 +  <arg name="rect_footprint" default="false"/>
 +  <arg name="precision_mode" default="true"/>
 +  <arg name="soft_obstacles_only" default="false"/>
-+  <arg name="wall_soft_clearance" default="-1.0"/>
++  <arg name="wall_soft_clearance" default="0.5"/>
 +  <arg name="profile_lag" default="0.05"/>
 +  <arg name="dynamic_steer_cap" default="true"/>
 +  <arg name="steer_cap_off" default="false"/>
@@ -1347,6 +1372,8 @@ index 0000000..1b6d4ca
 +  <arg name="anchor_obstacle_range" default="6.0"/>
 +  <arg name="hold_on_last_plan" default="false"/>
 +  <arg name="avoid_max_curvature" default="1.2"/>
++  <arg name="tight_curve_speed" default="0.0"/>
++  <arg name="command_delay" default="0.0"/>
 +  <arg name="avoid_soft_clearance" default="0.70"/>
 +  <arg name="path_weight" default="30.0"/>
 +  <arg name="temperature" default="0.5"/>
@@ -1405,6 +1432,8 @@ index 0000000..1b6d4ca
 +    <param name="anchor_obstacle_range" value="$(var anchor_obstacle_range)"/>
 +    <param name="hold_on_last_plan" value="$(var hold_on_last_plan)"/>
 +    <param name="avoid_max_curvature" value="$(var avoid_max_curvature)"/>
++    <param name="tight_curve_speed" value="$(var tight_curve_speed)"/>
++    <param name="command_delay" value="$(var command_delay)"/>
 +    <param name="acceleration_weight" value="$(var acceleration_weight)"/>
 +    <param name="detour_lateral_acc" value="$(var detour_lateral_acc)"/>
 +    <param name="clearance_speed_obstacle_range" value="$(var clearance_speed_obstacle_range)"/>
@@ -1433,10 +1462,10 @@ index 0f5db12..ff17a8a 100755
    <depend>nav_msgs</depend>
 diff --git a/controller_cpp/src/mppi_controller_node.cpp b/controller_cpp/src/mppi_controller_node.cpp
 new file mode 100644
-index 0000000..f95a6e1
+index 0000000..c602141
 --- /dev/null
 +++ b/controller_cpp/src/mppi_controller_node.cpp
-@@ -0,0 +1,621 @@
+@@ -0,0 +1,629 @@
 +#include "mppi_tracker.hpp"
 +#include "raceline_avoider.hpp"
 +#include "hybrid_astar.hpp"
@@ -1523,6 +1552,8 @@ index 0000000..f95a6e1
 +    hold_on_last_plan_=declare_parameter("hold_on_last_plan",false);
 +    // DP path curvature bound [1/m]. The car's own limit is tan(0.4189)/0.3302 = 1.35.
 +    avoider_settings_.max_curvature=declare_parameter("avoid_max_curvature",1.2);
++    avoider_settings_.tight_curve_speed=declare_parameter("tight_curve_speed",0.0);
++    command_delay_=declare_parameter("command_delay",0.0);
 +    settings_.profile_lag=declare_parameter("profile_lag",0.15);
 +    settings_.dynamic_steer_cap=declare_parameter("dynamic_steer_cap",false);
 +    settings_.steer_cap_off=declare_parameter("steer_cap_off",false);
@@ -1768,7 +1799,7 @@ index 0000000..f95a6e1
 +    // Competition rule: never send a reverse command, including failure paths.
 +    message.drive.speed=std::isfinite(speed) ? std::max(0.0,speed) : 0.0; message.drive.steering_angle=steer;
 +    drive_->publish(message);
-+    last_steer_=steer;
++    last_steer_=steer; last_speed_cmd_=message.drive.speed;
 +  }
 +  void tick() {
 +    const auto start=Clock::now();
@@ -1791,7 +1822,9 @@ index 0000000..f95a6e1
 +      RCLCPP_WARN_THROTTLE(get_logger(),*get_clock(),2000,"Waiting for fresh map path, pose, odometry and scan");
 +      return;
 +    }
-+    const tracking::State state{pose_->x,pose_->y,yaw_,std::max(0.0,speed_),last_steer_,yaw_rate_,slip_};
++    tracking::State state{pose_->x,pose_->y,yaw_,std::max(0.0,speed_),last_steer_,yaw_rate_,slip_};
++    // Plan from where the car will be when this command takes effect.
++    if (command_delay_>0) state=tracker_->predict(state,last_steer_,last_speed_cmd_,command_delay_);
 +    tracking::AvoiderResult plan;
 +    if (use_raceline_ && avoider_->ready()) {
 +      const auto clearance=[this](const tracking::State& s){ return tracker_->clearance(s,obstacles_); };
@@ -1868,6 +1901,9 @@ index 0000000..f95a6e1
 +      // checks every rollout for collisions.
 +      auto brake=last_plan_;
 +      for (auto& w:brake) w.speed=std::min(w.speed,std::max(0.3,speed_));
++      // Conservative body only: a stale precision (rectangle) flag let the
++      // held car brush an obstacle (seed 320).
++      tracker_->set_precision(false);
 +      result=tracker_->solve(state,brake,obstacles_,true,true);
 +      held_on_plan=result.feasible;
 +    }
@@ -2007,6 +2043,7 @@ index 0000000..f95a6e1
 +  std::unique_ptr<tracking::MppiTracker> emergency_tracker_;
 +  double emergency_braking_{9.0};
 +  double anchor_obstacle_range_{6.0};
++  double command_delay_{0.0}, last_speed_cmd_{0.0};
 +  bool hold_on_last_plan_{false};
 +  std::vector<tracking::Waypoint> last_plan_;
 +  Clock::time_point last_plan_time_{};
