@@ -1,0 +1,31 @@
+diff --git a/particle_filter/particle_filter/particle_filter.py b/particle_filter/particle_filter/particle_filter.py
+index 1b90f17..43c06a3 100755
+--- a/particle_filter/particle_filter/particle_filter.py
++++ b/particle_filter/particle_filter/particle_filter.py
+@@ -126,6 +126,7 @@ class ParticleFiler(Node):
+         self.range_method = None
+         self.last_time = None
+         self.last_stamp = None
++        self.pose_stamp = None
+         self.first_sensor_update = True
+         self.state_lock = Lock()
+ 
+@@ -286,7 +287,7 @@ class ParticleFiler(Node):
+         if self.pose_pub.get_subscription_count() > 0 and isinstance(self.inferred_pose, np.ndarray):
+             # Publish the inferred pose for visualization
+             ps = PoseStamped()
+-            ps.header.stamp = self.get_clock().now().to_msg()
++            ps.header.stamp = self.pose_stamp if self.pose_stamp is not None else self.get_clock().now().to_msg()
+             ps.header.frame_id = 'map'
+             ps.pose.position.x = self.inferred_pose[0]
+             ps.pose.position.y = self.inferred_pose[1]
+@@ -712,6 +713,9 @@ class ParticleFiler(Node):
+                 t1 = time.time()
+                 observation = np.copy(self.downsampled_ranges).astype(np.float32)
+                 action = np.copy(self.odometry_data)
++                # The particles describe the car at the odometry sample that ended this motion
++                # step, not at the time the update finishes; stamp the estimate accordingly.
++                self.pose_stamp = self.last_stamp
+                 self.odometry_data = np.zeros(3)
+ 
+                 # run the MCL update algorithm
