@@ -1334,10 +1334,10 @@ index 0000000..9dc227f
 +}  // namespace tracking
 diff --git a/controller_cpp/launch/mppi_controller_launch.xml b/controller_cpp/launch/mppi_controller_launch.xml
 new file mode 100644
-index 0000000..a229529
+index 0000000..d72123b
 --- /dev/null
 +++ b/controller_cpp/launch/mppi_controller_launch.xml
-@@ -0,0 +1,110 @@
+@@ -0,0 +1,114 @@
 +<launch>
 +  <arg name="max_speed" default="8.5"/>
 +  <arg name="map_name" default="berlin"/>
@@ -1388,6 +1388,10 @@ index 0000000..a229529
 +  <arg name="contingency_creep" default="0.6"/>
 +  <arg name="commit_offset" default="0.10"/>
 +  <arg name="log_period_ms" default="1000"/>
++  <!-- Odometry the controller reads for speed, yaw rate and the scan-time pose. The race
++       default is the localization output (PF pose forward-predicted with the EKF, map frame).
++       /car_state/odom_GT is ground truth and only for A/B comparisons, never for a race run. -->
++  <arg name="odom_topic" default="/car_state/odom"/>
 +  <node pkg="controller_cpp" exec="mppi_controller_node" name="mppi_controller" output="screen">
 +    <param name="max_speed" value="$(var max_speed)"/>
 +    <param name="steer_rate" value="$(var steer_rate)"/>
@@ -1400,7 +1404,7 @@ index 0000000..a229529
 +    <param name="path_weight" value="$(var path_weight)"/>
 +    <param name="temperature" value="$(var temperature)"/>
 +    <param name="heading_weight" value="3.0"/>
-+    <param name="odom_topic" value="/car_state/odom_GT"/>
++    <param name="odom_topic" value="$(var odom_topic)"/>
 +    <param name="estimate_slip_from_pose" value="true"/>
 +    <param name="horizon" value="40"/>
 +    <param name="collision_radius" value="$(var collision_radius)"/>
