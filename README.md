@@ -211,6 +211,7 @@ Berlin, 장애물 9개 요청, seed당 100초, 시뮬레이터 시간 기준이�
 | EKF: vx, vy 프로세스 노이즈 0.025 → 2.0 | EKF 속도가 실제보다 64 ms 늦게 따라가 급제동 때 위치 예측이 앞서 나감 | 지연 6 ms, 노이즈 강건성 유지 |
 | 거리 계산 `range_method: glt`, `theta_discretization: 360` (`localize.yaml`) | 기존 레이마칭은 갱신당 ~14 ms라 부하가 크면 PF가 갱신을 건너뜀. SynPF가 쓰는 lookup table 방식 | 광선 계산 5배 빠름, 정확도 동일(heading p95 0.62°). 노트북 실주행 무충돌 랩 13 → 30, 충돌 4 → 2 |
 | 컨트롤러 `odom_topic` 기본값 `/car_state/odom` | 기존 `/car_state/odom_GT`(GT) 사용 제거 | GT 비교 실험 때만 `odom_topic:=/car_state/odom_GT` |
+| 위치 상실 watchdog (`relocalize`, **기본 꺼짐, 시험 중**) | 위치를 한 번 잃으면 PF가 스스로 돌아오지 못함. 장애물은 빔을 짧게만 만들므로, 지도보다 길게 읽히는 빔("벽을 뚫는 빔")이 계속 많으면 위치가 틀린 것 | 녹화 재생: 일부러 틀린 위치를 3번 줘서 3번 모두 회복(위치 RMSE 12 m → 1.2 m), 장애물 5개 정상 주행에서 오작동 0회. 평가 형식 실주행 확인 전이라 꺼 둠 → 아래 "팀원 실행 안내" |
 
 **GT 사용 점검 (레이스 실행 경로 전체):**
 - `state_estimation/config/ekf_sim.yaml`의 `odom0: /car_state/odom_GT`: 시뮬레이터의 유일한 오도메트리 토픽(이름만 GT).
@@ -270,15 +271,63 @@ Berlin, 장애물 9개 요청, seed당 100초, 시뮬레이터 시간 기준이�
 남은 충돌·멈춤은 gt에서도 같이 나며 측위 오차가 작을 때 일어나서 컨트롤러 쪽 과제로 봅니다.
 노트북은 CPU가 부족해 실행마다 편차가 큽니다. 최종 판단은 실습실 PC에서 합니다.
 
-### 실습실 PC에서 pf / gt 비교
+### 팀원 실행 안내 · 사양 좋은 PC에서 측위 평가 돌리기
+
+노트북은 CPU가 부족해 랩 기록 편차가 큽니다. 코어가 많은 PC(8코어 이상 권장, GPU는 거의 쓰지 않음)에서
+아래 순서대로 실행하고 **마지막에 출력되는 표**를 양진우에게 보내 주세요. 사람이 조작할 것은 없습니다.
+
+**1. 준비** (처음 한 번. 이미 위 "최초 한 번 · 패치 적용과 빌드"를 마쳤다면 측위 패치만 새로 적용)
+
+- `race_stack` 저장소(`jimin1203/misys-forza-2026`)는 비공개라 접근 권한이 있어야 받을 수 있습니다.
+- 패치 기준은 `race_stack` 커밋 `bfba899`입니다(`git -C race_stack log -1 --format=%h`로 확인).
+- 코드에 `/home/misys/forza_ws` 경로가 들어 있으니 같은 경로에 두는 것이 가장 간단합니다.
 
 ```bash
 cd ~/forza_ws
-localization/run_race_eval.sh ~/eval pf "1 3 5" "2026 7 42" 180   # 실제 주행 설정
-localization/run_race_eval.sh ~/eval gt "1 3 5" "2026 7 42" 180   # 비교용 (GT)
+git fetch origin && git checkout -B '#10_pf_localization' 'origin/#10_pf_localization'   # 원격 브랜치 상태로 맞춤
+cd race_stack
+git checkout bfba899 -- particle_filter utilities/nodes/frenet_odom_republisher state_estimation   # 예전 측위 패치 되돌리기
+git apply --check ../patches/pf_localization.patch && git apply ../patches/pf_localization.patch
+source /opt/ros/humble/setup.bash && source install/setup.bash
+colcon build --packages-select particle_filter frenet_odom_republisher state_estimation
 ```
 
-코어가 적은 노트북에서는 `LAPTOP=1`을 앞에 붙입니다(노드별 코어 고정, RViz 끔). `REC=1`을 붙이면 측위 오차도 함께 기록합니다.
+`git apply --check`에서 오류가 나면 멈추고 알려 주세요(다른 패치가 같은 파일을 바꿨다는 뜻).
+
+**2. 실행** (각 줄 약 35분: 장애물 1/3/5개 × seed 3개 × 180초. 실행 중에는 다른 ROS 노드를 띄우지 않습니다)
+
+```bash
+cd ~/forza_ws
+# A. 현재 기본 설정 (watchdog 꺼짐)
+PF_ARGS="-p relocalize:=false" localization/run_race_eval.sh ~/eval_wd_off pf "1 3 5" "2026 7 42" 180 | tee ~/eval_wd_off.txt
+# B. watchdog 켬
+PF_ARGS="-p relocalize:=true"  localization/run_race_eval.sh ~/eval_wd_on  pf "1 3 5" "2026 7 42" 180 | tee ~/eval_wd_on.txt
+# (선택) C. GT 기준 비교용 — 주행 성능의 상한 참고, 실제 평가에는 쓰지 않음
+localization/run_race_eval.sh ~/eval_gt gt "1 3 5" "2026 7 42" 180 | tee ~/eval_gt.txt
+```
+
+A와 B는 같은 조건(PF를 같은 방식으로 재시작)에서 watchdog만 다릅니다.
+
+**3. 결과 보내기**
+
+`~/eval_wd_off.txt`, `~/eval_wd_on.txt`(선택 `~/eval_gt.txt`)의 마지막 표를 보내 주세요. 표 형식:
+
+```
+run                          laps clean_laps  best_lap collisions reloc
+pf_obs1_seed2026               15         10     10.42          0     0
+```
+
+| 열 | 뜻 |
+|---|---|
+| `clean_laps` | 첫 충돌 전까지 연속 무충돌 랩 (최대 10, 평가 지표) |
+| `best_lap` | 무충돌 완주 랩 중 최고 기록(초, 평가 지표) |
+| `reloc` | watchdog이 위치를 다시 잡은 횟수 |
+
+**판단 기준:** A에서 `reloc`은 항상 0입니다. B에서 `reloc`이 0이고 랩 결과가 A와 비슷하면 watchdog은 평소 주행을 방해하지 않는 것이므로
+기본값을 켭니다. B에서 `reloc`이 1 이상이면 그 실행 폴더(`~/eval_wd_on/pf_obs*_seed*/`)의 `pf.log`에서 `RELOCALIZED` 줄을 함께 보내 주세요.
+
+기타 옵션: 코어가 적은 PC에서는 `LAPTOP=1`을 앞에 붙입니다(노드별 코어 고정, RViz 끔). `REC=1`을 붙이면 측위 오차(GT 대비, 오프라인 채점용)도 함께 기록하고,
+`NOISE=mid` 또는 `NOISE=high`를 붙이면 평가 때처럼 오도메트리·IMU에 노이즈를 넣습니다.
 
 ## 다른 실행 모드
 
