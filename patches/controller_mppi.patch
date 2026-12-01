@@ -1334,10 +1334,10 @@ index 0000000..9dc227f
 +}  // namespace tracking
 diff --git a/controller_cpp/launch/mppi_controller_launch.xml b/controller_cpp/launch/mppi_controller_launch.xml
 new file mode 100644
-index 0000000..a229529
+index 0000000..85c0452
 --- /dev/null
 +++ b/controller_cpp/launch/mppi_controller_launch.xml
-@@ -0,0 +1,110 @@
+@@ -0,0 +1,116 @@
 +<launch>
 +  <arg name="max_speed" default="8.5"/>
 +  <arg name="map_name" default="berlin"/>
@@ -1374,6 +1374,9 @@ index 0000000..a229529
 +  <arg name="avoid_max_curvature" default="1.2"/>
 +  <arg name="tight_curve_speed" default="0.0"/>
 +  <arg name="command_delay" default="0.0"/>
++  <arg name="astar_fallback" default="false"/>
++  <arg name="astar_trigger" default="6.0"/>
++  <arg name="astar_speed" default="1.5"/>
 +  <arg name="avoid_soft_clearance" default="0.70"/>
 +  <arg name="path_weight" default="30.0"/>
 +  <arg name="temperature" default="0.5"/>
@@ -1434,6 +1437,9 @@ index 0000000..a229529
 +    <param name="avoid_max_curvature" value="$(var avoid_max_curvature)"/>
 +    <param name="tight_curve_speed" value="$(var tight_curve_speed)"/>
 +    <param name="command_delay" value="$(var command_delay)"/>
++    <param name="astar_fallback" value="$(var astar_fallback)"/>
++    <param name="astar_trigger" value="$(var astar_trigger)"/>
++    <param name="astar_speed" value="$(var astar_speed)"/>
 +    <param name="acceleration_weight" value="$(var acceleration_weight)"/>
 +    <param name="detour_lateral_acc" value="$(var detour_lateral_acc)"/>
 +    <param name="clearance_speed_obstacle_range" value="$(var clearance_speed_obstacle_range)"/>
