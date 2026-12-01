@@ -4,6 +4,8 @@
 # against ground truth offline. Optional odometry/IMU noise via noise_relay.py.
 #
 # Usage: run_loc_test.sh <outdir> [duration_s=90] [noise=none|low|mid|high] [num_obstacles=0] [seed=2026]
+# PF_ARGS="-p beam_layout:=boxed -p sensor_model:=synpf" restarts the particle filter with
+# parameter overrides on top of its localize.yaml (for A/B tests without editing configs).
 # Output: <outdir>/rec.log (summary), pose_error.csv, and the node logs.
 # CPU pinning keeps the simulator responsive on 8-core laptops; RViz is closed.
 OUT=$(realpath -m "$1"); DUR=${2:-90}; NOISE=${3:-none}; N=${4:-0}; SEED=${5:-2026}
@@ -28,6 +30,11 @@ if [ "$NOISE" != "none" ]; then
   start 0-3 "ros2 run robot_localization ekf_node --ros-args -r __node:=ekf_filter_node --params-file $OUT/ekf_noisy.yaml -r /odometry/filtered:=/early_fusion/odom" ekf
   sleep 2
 fi
+if [ -n "$PF_ARGS" ]; then
+  pkill -x particle_filter; sleep 1
+  start 0-3 "ros2 run particle_filter particle_filter --ros-args -r __node:=particle_filter --params-file $(ros2 pkg prefix --share particle_filter)/config/localize.yaml $PF_ARGS" pf
+  sleep 8
+fi
 if [ "$N" -gt 0 ]; then
   start 0-3 "cd '$OUT' && ros2 launch race_manager race_manager_launch.xml map_name:=berlin seed:=$SEED num_obstacles:=$N plot:=false" rm
   sleep 6
@@ -44,6 +51,6 @@ for p in "${pids[@]}"; do kill -KILL -- -$p 2>/dev/null; done
 for name in gym_bridge particle_filter ekf_node frenet_odom_republisher_node global_parameter_node \
             global_trajectory_publisher map_server robot_state_publisher lifecycle_manager \
             state_machine controller_manager_cpp obstacle_spawner scorer speed_scaler; do
-  pkill -KILL -x "$name" 2>/dev/null
+  pkill -KILL -x "${name:0:15}" 2>/dev/null  # comm names are cut at 15 chars
 done
 tail -n 2 "$OUT/rec.log"
