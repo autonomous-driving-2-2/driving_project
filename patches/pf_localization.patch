@@ -398,6 +398,25 @@ index 1b90f17..1830978 100755
                  self.odometry_data = np.zeros(3)
  
                  # run the MCL update algorithm
+diff --git a/state_estimation/config/ekf_sim.yaml b/state_estimation/config/ekf_sim.yaml
+index ae6c81e..36c8db6 100755
+--- a/state_estimation/config/ekf_sim.yaml
++++ b/state_estimation/config/ekf_sim.yaml
+@@ -161,8 +161,13 @@ ekf_filter_node:
+         # twist0_nodelay: false
+         # imu의 vaz(yaw rate)가 너무 많이 튀어서 false처리함(3,4)
+         imu0: /vesc/sensors/imu/raw
++        # IMU yaw 방향(orientation)은 쓰지 않고 yaw rate만 융합함 — 양진우 담당.
++        # 평가 때 IMU에 노이즈가 들어가는데, 절대 방향을 융합하면 그 노이즈가 PF의 이동량 입력으로
++        # 그대로 들어가 heading이 흔들린다. 같은 녹화 데이터 재생 비교(localization/replay_loc_bag.sh):
++        # 노이즈 강함에서 heading p95 3.10 -> 0.84 deg, 가짜 장애물 2.48 -> 0.21 %,
++        # 노이즈 없음에서는 0.70 -> 0.96 deg, 0.12 -> 0.17 % (차이 작음).
+         imu0_config: [false, false, false,
+-                      false,  false,  true,
++                      false,  false,  false,
+                       false, false, false,
+                       false,  false,  true,
+                       false,  false,  false]
 diff --git a/utilities/nodes/frenet_odom_republisher/frenet_odom_republisher/frenet_odom_republisher_node.py b/utilities/nodes/frenet_odom_republisher/frenet_odom_republisher/frenet_odom_republisher_node.py
 index 407e792..7d57a82 100755
 --- a/utilities/nodes/frenet_odom_republisher/frenet_odom_republisher/frenet_odom_republisher_node.py
