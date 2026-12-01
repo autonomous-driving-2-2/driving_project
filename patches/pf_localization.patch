@@ -30,7 +30,7 @@ index 7a17dd9..9ac2595 100755
    <depend>nav2_msgs</depend>
    <depend>nav2_map_server</depend>
 diff --git a/particle_filter/particle_filter/particle_filter.py b/particle_filter/particle_filter/particle_filter.py
-index 1b90f17..73ddaa7 100755
+index 1b90f17..f04d359 100755
 --- a/particle_filter/particle_filter/particle_filter.py
 +++ b/particle_filter/particle_filter/particle_filter.py
 @@ -25,8 +25,10 @@ import rclpy
@@ -44,7 +44,16 @@ index 1b90f17..73ddaa7 100755
  import time
  from threading import Lock
  from particle_filter import utils as Utils
-@@ -85,6 +87,33 @@ class ParticleFiler(Node):
+@@ -38,7 +40,7 @@ from tf2_ros import TransformBroadcaster
+ import tf_transformations
+ 
+ # messages
+-from std_msgs.msg import String, Header, Float32MultiArray
++from std_msgs.msg import String, Header, Float32MultiArray, Float32
+ from sensor_msgs.msg import LaserScan, Joy
+ from visualization_msgs.msg import Marker
+ from geometry_msgs.msg import Point, Pose, PoseStamped, PoseArray, Quaternion, PolygonStamped, Polygon, Point32, PoseWithCovarianceStamped, PointStamped, TransformStamped
+@@ -85,6 +87,43 @@ class ParticleFiler(Node):
          self.declare_parameter('motion_dispersion_theta')
          self.declare_parameter('scan_topic')
          self.declare_parameter('odometry_topic')
@@ -75,10 +84,20 @@ index 1b90f17..73ddaa7 100755
 +        self.declare_parameter('synpf_z_rand', 0.025)
 +        self.declare_parameter('synpf_sigma_hit', 0.1)
 +        self.declare_parameter('synpf_lambda_short', 0.25)
++
++        # Lost-pose watchdog (양진우 담당): beams that read longer than the map allows at the
++        # estimated pose ("see-through" beams) cannot come from obstacles, which only shorten
++        # readings. If too many persist, re-run the raceline initialization on the current scan.
++        # Off by default until it has been checked in race-format runs (README, "팀원 실행 안내").
++        self.declare_parameter('relocalize', False)
++        self.declare_parameter('reloc_tolerance', 0.3)    # m beyond the expected range
++        self.declare_parameter('reloc_ratio', 0.3)        # see-through fraction that counts as bad
++        self.declare_parameter('reloc_scans', 15)         # consecutive bad updates before acting
++        self.declare_parameter('reloc_cooldown', 1.0)     # s between attempts
  
          # parameters
          self.ANGLE_STEP           = self.get_parameter('angle_step').value
-@@ -126,6 +155,8 @@ class ParticleFiler(Node):
+@@ -126,6 +165,8 @@ class ParticleFiler(Node):
          self.range_method = None
          self.last_time = None
          self.last_stamp = None
@@ -87,20 +106,26 @@ index 1b90f17..73ddaa7 100755
          self.first_sensor_update = True
          self.state_lock = Lock()
  
-@@ -185,6 +216,12 @@ class ParticleFiler(Node):
+@@ -185,6 +226,18 @@ class ParticleFiler(Node):
              '/initialpose',
              self.clicked_pose,
              1)
 +        self.init_mode = self.get_parameter('init_mode').value
 +        self.raceline_initialized = False
 +        self.pending_raceline = None
++        self.raceline_wpnts = None
++        self.health_pub = self.create_publisher(Float32, '/pf/see_through', 1)
++        self.bad_updates = 0
++        self.last_reloc = 0.0
++        self.see_through = 0.0
++        self.reloc_count = 0
 +        if self.init_mode == 'raceline':
 +            self.raceline_sub = self.create_subscription(
 +                WpntArray, '/global_waypoints', self.raceline_init_cb, 1)
          self.click_sub = self.create_subscription(
              PointStamped,
              '/clicked_point',
-@@ -276,6 +313,7 @@ class ParticleFiler(Node):
+@@ -276,6 +329,7 @@ class ParticleFiler(Node):
          
          return
  
@@ -108,7 +133,7 @@ index 1b90f17..73ddaa7 100755
      def visualize(self):
          '''
          Publish various visualization messages.
-@@ -286,7 +324,7 @@ class ParticleFiler(Node):
+@@ -286,7 +340,7 @@ class ParticleFiler(Node):
          if self.pose_pub.get_subscription_count() > 0 and isinstance(self.inferred_pose, np.ndarray):
              # Publish the inferred pose for visualization
              ps = PoseStamped()
@@ -117,7 +142,7 @@ index 1b90f17..73ddaa7 100755
              ps.header.frame_id = 'map'
              ps.pose.position.x = self.inferred_pose[0]
              ps.pose.position.y = self.inferred_pose[1]
-@@ -340,12 +378,19 @@ class ParticleFiler(Node):
+@@ -340,12 +394,19 @@ class ParticleFiler(Node):
          if not isinstance(self.laser_angles, np.ndarray):
              self.get_logger().info('...Received first LiDAR message')
              self.laser_angles = np.linspace(msg.angle_min, msg.angle_max, len(msg.ranges))
@@ -139,7 +164,7 @@ index 1b90f17..73ddaa7 100755
          # Inf/NaN 처리: Inf는 최대거리로, NaN은 최대거리(또는 0)로 통일
          r[~np.isfinite(r)] = self.MAX_RANGE_METERS
          self.downsampled_ranges = r
-@@ -419,6 +464,94 @@ class ParticleFiler(Node):
+@@ -419,6 +480,96 @@ class ParticleFiler(Node):
          self.particles[:,2] = Utils.quaternion_to_angle(pose.orientation) + np.random.normal(loc=0.0,scale=0.4,size=self.MAX_PARTICLES)
          self.state_lock.release()
  
@@ -212,6 +237,8 @@ index 1b90f17..73ddaa7 100755
 +        pool = np.vstack([top, jitter])
 +        wp = self.score_poses(pool, obs)
 +        best = pool[np.argsort(-wp)[:self.MAX_PARTICLES]]
++        if len(best) < self.MAX_PARTICLES:   # MCL indexes a fixed-size set
++            best = np.vstack([best, best[np.random.randint(0, len(best), self.MAX_PARTICLES - len(best))]])
 +        self.particles = best.copy()
 +        self.weights = np.ones(len(best)) / float(len(best))
 +        b = best[0]
@@ -234,7 +261,7 @@ index 1b90f17..73ddaa7 100755
      def initialize_global(self):
          '''
          Spread the particle distribution over the permissible region of the state space.
-@@ -448,6 +581,9 @@ class ParticleFiler(Node):
+@@ -448,6 +599,9 @@ class ParticleFiler(Node):
          and computed ranges from RangeLibc.
          '''
          self.get_logger().info('Precomputing sensor model')
@@ -244,7 +271,7 @@ index 1b90f17..73ddaa7 100755
          # sensor model constants
          z_short = self.Z_SHORT
          z_max   = self.Z_MAX
-@@ -492,6 +628,82 @@ class ParticleFiler(Node):
+@@ -492,6 +646,82 @@ class ParticleFiler(Node):
          if self.RANGELIB_VAR > 0:
              self.range_method.set_sensor_model(self.sensor_model_table)
  
@@ -327,7 +354,7 @@ index 1b90f17..73ddaa7 100755
      def motion_model(self, proposal_dist, action):
          '''
          The motion model applies the odometry to the particle distribution. Since there the odometry
-@@ -505,6 +717,9 @@ class ParticleFiler(Node):
+@@ -505,6 +735,9 @@ class ParticleFiler(Node):
              - fixed random noise is not very realistic
              - ackermann model provides bad estimates at high speed
          '''
@@ -337,7 +364,7 @@ index 1b90f17..73ddaa7 100755
          # rotate the action into the coordinate space of each particle
          # t1 = time.time()
          cosines = np.cos(proposal_dist[:,2])
-@@ -519,6 +734,47 @@ class ParticleFiler(Node):
+@@ -519,6 +752,47 @@ class ParticleFiler(Node):
          proposal_dist[:,1] += np.random.normal(loc=0.0,scale=self.MOTION_DISPERSION_Y,size=self.MAX_PARTICLES)
          proposal_dist[:,2] += np.random.normal(loc=0.0,scale=self.MOTION_DISPERSION_THETA,size=self.MAX_PARTICLES)
  
@@ -385,15 +412,85 @@ index 1b90f17..73ddaa7 100755
      def sensor_model(self, proposal_dist, obs, weights):
          '''
          This function computes a probablistic weight for each particle in the proposal distribution.
-@@ -695,6 +951,7 @@ class ParticleFiler(Node):
-         # returns the expected value of the pose given the particle distribution
-         return np.dot(self.particles.transpose(), self.weights)
+@@ -691,10 +965,75 @@ class ParticleFiler(Node):
+         # save the particles
+         self.particles = proposal_distribution
+     
++    # expected_pose 함수의 heading 원형 평균은 양진우 담당
+     def expected_pose(self):
+-        # returns the expected value of the pose given the particle distribution
+-        return np.dot(self.particles.transpose(), self.weights)
++        '''
++        Weighted mean pose. Heading uses the circular mean: particle headings are never wrapped,
++        and a cloud placed near +-pi (re-initialization) can hold both 3.13 and -3.13, whose
++        plain average points the opposite way.
++        '''
++        pose = np.dot(self.particles.transpose(), self.weights)
++        th = self.particles[:, 2]
++        pose[2] = np.arctan2(np.dot(np.sin(th), self.weights), np.dot(np.cos(th), self.weights))
++        return pose
++
++    # see_through_ratio 함수는 양진우 담당
++    def see_through_ratio(self, pose, obs):
++        '''
++        Fraction of beams (expected range < 90 % of max) that read more than reloc_tolerance
++        beyond the map ray cast from the laser pose. Obstacles only shorten beams, so a correct
++        pose keeps this near zero even in traffic; a wrong pose makes beams pass through walls.
++        '''
++        exp = np.zeros(self.downsampled_angles.shape[0], dtype=np.float32)
++        q = np.ascontiguousarray(np.asarray(pose, dtype=np.float32).reshape(1, 3))
++        self.range_method.calc_range_repeat_angles(q, self.downsampled_angles, exp)
++        valid = exp < 0.9 * self.MAX_RANGE_METERS
++        if valid.sum() < 5:
++            return 0.0
++        tol = float(self.get_parameter('reloc_tolerance').value)
++        return float(np.mean(obs[valid] > exp[valid] + tol))
++
++    # watchdog 함수는 양진우 담당
++    def watchdog(self, obs):
++        '''
++        Called inside the update lock after MCL. Counts consecutive updates whose mean laser
++        pose shows too many see-through beams; past reloc_scans, scores raceline candidates on
++        this scan and keeps the result only if it explains the scan clearly better.
++        '''
++        laser = np.dot(self.particles.transpose(), self.weights)
++        th = self.particles[:, 2]
++        laser[2] = np.arctan2(np.dot(np.sin(th), self.weights), np.dot(np.cos(th), self.weights))
++        self.see_through = self.see_through_ratio(laser, obs)
++        self.health_pub.publish(Float32(data=self.see_through))
++        if self.see_through > float(self.get_parameter('reloc_ratio').value):
++            self.bad_updates += 1
++        else:
++            self.bad_updates = 0
++            return
++        if self.bad_updates < int(self.get_parameter('reloc_scans').value) or self.raceline_wpnts is None:
++            return
++        now = time.time()
++        if now - self.last_reloc < float(self.get_parameter('reloc_cooldown').value):
++            return
++        self.last_reloc = now
++        old_particles, old_weights = self.particles.copy(), self.weights.copy()
++        old_score = self.score_poses(laser.reshape(1, 3), obs)[0]
++        self.initialize_along_raceline(self.raceline_wpnts, obs)
++        new = self.particles[0]
++        new_ratio = self.see_through_ratio(new, obs)
++        new_score = self.score_poses(new.reshape(1, 3), obs)[0]
++        if new_ratio < 0.5 * self.see_through and new_score > old_score:
++            self.reloc_count += 1
++            self.bad_updates = 0
++            self.get_logger().warn(
++                f'RELOCALIZED #{self.reloc_count}: see-through {self.see_through:.2f} -> {new_ratio:.2f}, '
++                f'laser pose ({laser[0]:.2f}, {laser[1]:.2f}) -> ({new[0]:.2f}, {new[1]:.2f})')
++        else:
++            self.particles, self.weights = old_particles, old_weights
++            self.get_logger().warn(
++                f'relocalization rejected: see-through {self.see_through:.2f}, candidate {new_ratio:.2f}')
  
 +    # update 함수의 측정 시각 기록·레이스라인 초기화 호출 부분은 양진우 담당
      def update(self):
          '''
          Apply the MCL function to update particle filter state. 
-@@ -702,6 +959,11 @@ class ParticleFiler(Node):
+@@ -702,6 +1041,11 @@ class ParticleFiler(Node):
          Ensures the state is correctly initialized, and acquires the state lock before proceeding.
          '''
          if self.lidar_initialized and self.odom_initialized and self.map_initialized:
@@ -405,12 +502,13 @@ index 1b90f17..73ddaa7 100755
              if self.state_lock.locked():
                  self.get_logger().info('Concurrency error avoided')
              else:
-@@ -711,7 +973,18 @@ class ParticleFiler(Node):
+@@ -711,12 +1055,27 @@ class ParticleFiler(Node):
  
                  t1 = time.time()
                  observation = np.copy(self.downsampled_ranges).astype(np.float32)
 +                if self.pending_raceline is not None:
 +                    self.initialize_along_raceline(self.pending_raceline, np.copy(observation))
++                    self.raceline_wpnts = self.pending_raceline
 +                    self.pending_raceline = None
 +                    self.raceline_initialized = True
                  action = np.copy(self.odometry_data)
@@ -424,6 +522,14 @@ index 1b90f17..73ddaa7 100755
                  self.odometry_data = np.zeros(3)
  
                  # run the MCL update algorithm
+                 self.MCL(action, observation)
+ 
++                if self.get_parameter('relocalize').value:
++                    self.watchdog(observation)
++
+                 # compute the expected value of the robot pose
+                 self.inferred_pose = self.expected_pose()
+                 # laser to base_link
 diff --git a/state_estimation/config/ekf_sim.yaml b/state_estimation/config/ekf_sim.yaml
 index ae6c81e..377a9ca 100755
 --- a/state_estimation/config/ekf_sim.yaml
