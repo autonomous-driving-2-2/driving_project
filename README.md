@@ -115,7 +115,7 @@ RViz에서 **Add → By topic**으로 `/mppi_controller/reference`(따라가는 
 - 드물게(약 90회 중 1번) 일부만 보이는 장애물에서 막히는 쪽을 골라 벽에 닿는 경우가 있습니다.
 - 알려진 문제: 장애물과 대각선 벽 사이 좁은 틈(s≈15 m)에서 드물게 벽에 닿습니다(검증한 seed 39개 중 1번). 첫 랩에서 멈추는 경우가 있습니다.
 - 멈춤 대부분은 s≈24 m 헤어핀에서 납니다. 바깥으로만 지나갈 수 있는 장애물이 보이는 거리 2~3 m 안에 있을 때입니다(seed 301~320에서 20개 중 6개, 다른 seed 20개에서는 1개).
-- 실험 파라미터(기본값 꺼짐): `anchor_tolerance`/`anchor_obstacle_range`(장애물이 없을 때 직전 경로에서 시작), `hold_on_last_plan`(경로가 잘리면 마지막 경로를 따라 제동), `avoid_max_curvature`, `tight_curve_speed`, `command_delay`, `astar_fallback`(지도 기반 비상 탐색), `detour_lateral_acc`, `clearance_speed_obstacle_range`.
+- 실험 파라미터(기본값 꺼짐): `anchor_tolerance`/`anchor_obstacle_range`(장애물이 없을 때 직전 경로에서 시작), `hold_on_last_plan`(경로가 잘리면 마지막 경로를 따라 제동), `avoid_max_curvature`, `tight_curve_speed`, `command_delay`, `seed_speed_gain`·`open_end`·`steer_noise`(MPPI 보수성 완화, 함께 켜면 약 0.5초 빠르지만 seed 40개 중 충돌 1), `astar_fallback`(지도 기반 비상 탐색), `detour_lateral_acc`, `clearance_speed_obstacle_range`.
 - 옆으로 비켜 갈 수 있는 범위는 웨이포인트 파일의 트랙 경계값(`d_left`/`d_right`)이 아니라 실제 지도의 벽으로 판단합니다(`map_bounds`, 최대 ±1.4 m). 일부 구간은 경계값이 실제 지도보다 훨씬 좁기 때문입니다.
 - 회피 경로의 곡률은 레이스라인 자체의 곡률과 옆으로 움직이는 곡률을 합친 실제 곡률로 제한합니다(`total_curvature`). 급한 코너 안에서 차가 따라갈 수 없는 S자 경로를 만들지 않습니다.
 - 장애물을 지난 뒤에는 레이스라인으로 급하게 꺾지 않고, 빠른 구간에서는 완만하게 합류합니다(`w_merge`). 늦게 비켜 가기 가중은 차가 레이스라인 위에 있을 때만 적용합니다.

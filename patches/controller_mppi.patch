@@ -184,10 +184,10 @@ index 0000000..7bbd226
 +}  // namespace tracking
 diff --git a/controller_cpp/include/mppi_tracker.hpp b/controller_cpp/include/mppi_tracker.hpp
 new file mode 100644
-index 0000000..5e99c75
+index 0000000..c66d267
 --- /dev/null
 +++ b/controller_cpp/include/mppi_tracker.hpp
-@@ -0,0 +1,599 @@
+@@ -0,0 +1,610 @@
 +#pragma once
 +#include <algorithm>
 +#include <array>
@@ -219,6 +219,8 @@ index 0000000..5e99c75
 +  bool dynamic_steer_cap{false};
 +  bool steer_cap_off{false};
 +  bool servo_lead{false};
++  bool open_end{false};        // full plans: no stop at the window end in the MPPI cost
++  double seed_speed_gain{2.0}; // proportional speed gain of the tracking proposal [1/s]
 +  double acceleration_weight{0.1}; // MPPI cost per (m/s^2)^2 of commanded acceleration // accelerating: cap the reached speed, not the servo target // steer speed cap from the single-track steady turn
 +  double raceline_curvature_window{0.8};
 +  bool rect_footprint{false};
@@ -327,6 +329,10 @@ index 0000000..5e99c75
 +  }
 +  Result solve(State initial, const std::vector<Waypoint>& input_path,
 +               const std::vector<Point>& obstacles,bool respect_input=false,bool zero_end=true) {
++    // Stop-at-the-end only when the path really ends there: a full raceline
++    // plan continues beyond its 15 m window, and braking for the window end
++    // inside the 2 s horizon held every rollout back at speed.
++    end_brake_ = zero_end || !p_.open_end;
 +    const auto revised_path=p_.replan_speed ? speed_profile(input_path,respect_input,zero_end) : std::vector<Waypoint>{};
 +    const auto& path=p_.replan_speed ? revised_path : input_path;
 +    if (path.size()<2) return {};
@@ -632,8 +638,12 @@ index 0000000..5e99c75
 +    const double lateral=-dx*std::sin(state.yaw)+dy*std::cos(state.yaw);
 +    const double steering=std::atan2(2.0*p_.wheelbase*lateral,std::max(0.01,dx*dx+dy*dy));
 +    const double target_speed=std::min({ref.speed,p_.max_speed,speed_cap,
-+      std::sqrt(2*p_.braking*std::max(0.0,ref.remaining-0.2))});
-+    const double gain=2.0+straight_fraction(state,steering)*(p_.straight_gain-2.0);
++      end_brake_ ? std::sqrt(2*p_.braking*std::max(0.0,ref.remaining-0.2)) : p_.max_speed});
++    // Proportional speed gain of the proposal: 2/s made every proposal (and,
++    // through the 0.8/0.2 warm-start blend, the solution) approach the
++    // reference with a 0.5 s lag, ~1 m/s below it on every corner exit.
++    const double base_gain=p_.seed_speed_gain;
++    const double gain=base_gain+straight_fraction(state,steering)*std::max(0.0,p_.straight_gain-base_gain);
 +    return {std::clamp(gain*(target_speed-state.speed),-p_.braking,acceleration_limit(state,steering)),
 +      std::clamp(steering,-p_.max_steer,p_.max_steer)};
 +  }
@@ -734,7 +744,7 @@ index 0000000..5e99c75
 +                    const std::vector<Point>& obstacles) const {
 +    const auto ref=reference(state,path);
 +    const double speed=std::min({ref.speed,p_.max_speed,
-+                                std::sqrt(2.0*p_.braking*std::max(0.0,ref.remaining-0.2))});
++                                end_brake_ ? std::sqrt(2.0*p_.braking*std::max(0.0,ref.remaining-0.2)) : p_.max_speed});
 +    const double near=distance(state,obstacles);
 +    // Lateral acceleration of the modelled state: the single-track yaw rate
 +    // (with tyre slip) when dynamic_steer_cap, else the kinematic estimate.
@@ -778,6 +788,7 @@ index 0000000..5e99c75
 +  }
 +  Settings p_;
 +  const std::vector<Waypoint>* active_path_{nullptr};
++  bool end_brake_{true};
 +  std::vector<double> remaining_cache_;
 +  std::shared_ptr<const ClearanceGrid> map_;
 +  std::vector<Control> nominal_;
@@ -1334,10 +1345,10 @@ index 0000000..9dc227f
 +}  // namespace tracking
 diff --git a/controller_cpp/launch/mppi_controller_launch.xml b/controller_cpp/launch/mppi_controller_launch.xml
 new file mode 100644
-index 0000000..85c0452
+index 0000000..5da5f7a
 --- /dev/null
 +++ b/controller_cpp/launch/mppi_controller_launch.xml
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,124 @@
 +<launch>
 +  <arg name="max_speed" default="8.5"/>
 +  <arg name="map_name" default="berlin"/>
@@ -1377,6 +1388,10 @@ index 0000000..85c0452
 +  <arg name="astar_fallback" default="false"/>
 +  <arg name="astar_trigger" default="6.0"/>
 +  <arg name="astar_speed" default="1.5"/>
++  <arg name="seed_speed_gain" default="2.0"/>
++  <arg name="open_end" default="false"/>
++  <arg name="steer_noise" default="0.16"/>
++  <arg name="acceleration_noise" default="2.0"/>
 +  <arg name="avoid_soft_clearance" default="0.70"/>
 +  <arg name="path_weight" default="30.0"/>
 +  <arg name="temperature" default="0.5"/>
@@ -1440,6 +1455,10 @@ index 0000000..85c0452
 +    <param name="astar_fallback" value="$(var astar_fallback)"/>
 +    <param name="astar_trigger" value="$(var astar_trigger)"/>
 +    <param name="astar_speed" value="$(var astar_speed)"/>
++    <param name="seed_speed_gain" value="$(var seed_speed_gain)"/>
++    <param name="open_end" value="$(var open_end)"/>
++    <param name="steer_noise" value="$(var steer_noise)"/>
++    <param name="acceleration_noise" value="$(var acceleration_noise)"/>
 +    <param name="acceleration_weight" value="$(var acceleration_weight)"/>
 +    <param name="detour_lateral_acc" value="$(var detour_lateral_acc)"/>
 +    <param name="clearance_speed_obstacle_range" value="$(var clearance_speed_obstacle_range)"/>
@@ -1468,10 +1487,10 @@ index 0f5db12..ff17a8a 100755
    <depend>nav_msgs</depend>
 diff --git a/controller_cpp/src/mppi_controller_node.cpp b/controller_cpp/src/mppi_controller_node.cpp
 new file mode 100644
-index 0000000..c602141
+index 0000000..e10c1c5
 --- /dev/null
 +++ b/controller_cpp/src/mppi_controller_node.cpp
-@@ -0,0 +1,629 @@
+@@ -0,0 +1,633 @@
 +#include "mppi_tracker.hpp"
 +#include "raceline_avoider.hpp"
 +#include "hybrid_astar.hpp"
@@ -1564,6 +1583,10 @@ index 0000000..c602141
 +    settings_.dynamic_steer_cap=declare_parameter("dynamic_steer_cap",false);
 +    settings_.steer_cap_off=declare_parameter("steer_cap_off",false);
 +    settings_.servo_lead=declare_parameter("servo_lead",false);
++    settings_.seed_speed_gain=declare_parameter("seed_speed_gain",2.0);
++    settings_.open_end=declare_parameter("open_end",false);
++    settings_.steer_noise=declare_parameter("steer_noise",settings_.steer_noise);
++    settings_.acceleration_noise=declare_parameter("acceleration_noise",settings_.acceleration_noise);
 +    settings_.acceleration_weight=declare_parameter("acceleration_weight",0.1);
 +    avoider_settings_.clearance_speed_obstacle_range=declare_parameter("clearance_speed_obstacle_range",0.0);
 +    avoider_settings_.contingency=declare_parameter("contingency",false);
