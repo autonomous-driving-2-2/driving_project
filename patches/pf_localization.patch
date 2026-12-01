@@ -11,7 +11,7 @@ index 7a17dd9..9ac2595 100755
    <depend>nav2_msgs</depend>
    <depend>nav2_map_server</depend>
 diff --git a/particle_filter/particle_filter/particle_filter.py b/particle_filter/particle_filter/particle_filter.py
-index 1b90f17..3ec55fa 100755
+index 1b90f17..b3c362f 100755
 --- a/particle_filter/particle_filter/particle_filter.py
 +++ b/particle_filter/particle_filter/particle_filter.py
 @@ -25,8 +25,10 @@ import rclpy
@@ -25,7 +25,7 @@ index 1b90f17..3ec55fa 100755
  import time
  from threading import Lock
  from particle_filter import utils as Utils
-@@ -85,6 +87,18 @@ class ParticleFiler(Node):
+@@ -85,6 +87,32 @@ class ParticleFiler(Node):
          self.declare_parameter('motion_dispersion_theta')
          self.declare_parameter('scan_topic')
          self.declare_parameter('odometry_topic')
@@ -41,10 +41,24 @@ index 1b90f17..3ec55fa 100755
 +        self.declare_parameter('alpha_3_tum', 1.0)    # translation -> translation noise
 +        self.declare_parameter('alpha_4_tum', 0.1)    # rotation -> translation noise
 +        self.declare_parameter('lam_thresh', 0.1)     # min translation for the inverse term
++        # Beam selection: 'uniform' (every angle_step-th beam, original) or 'boxed' (SynPF/TUM:
++        # beams that hit a virtual corridor of the given aspect ratio at uniform spacing).
++        self.declare_parameter('beam_layout', 'uniform')
++        self.declare_parameter('des_lidar_beams', 21)
++        self.declare_parameter('lidar_aspect_ratio', 3.5)
++        # Sensor model table: 'default' (original) or 'synpf' (normalized Gaussian hit and
++        # exponential short terms; sigma and lambda in metres).
++        self.declare_parameter('sensor_model', 'default')
++        self.declare_parameter('synpf_z_hit', 0.85)
++        self.declare_parameter('synpf_z_short', 0.10)
++        self.declare_parameter('synpf_z_max', 0.025)
++        self.declare_parameter('synpf_z_rand', 0.025)
++        self.declare_parameter('synpf_sigma_hit', 0.1)
++        self.declare_parameter('synpf_lambda_short', 0.25)
  
          # parameters
          self.ANGLE_STEP           = self.get_parameter('angle_step').value
-@@ -126,6 +140,7 @@ class ParticleFiler(Node):
+@@ -126,6 +154,7 @@ class ParticleFiler(Node):
          self.range_method = None
          self.last_time = None
          self.last_stamp = None
@@ -52,7 +66,7 @@ index 1b90f17..3ec55fa 100755
          self.first_sensor_update = True
          self.state_lock = Lock()
  
-@@ -185,6 +200,12 @@ class ParticleFiler(Node):
+@@ -185,6 +214,12 @@ class ParticleFiler(Node):
              '/initialpose',
              self.clicked_pose,
              1)
@@ -65,7 +79,7 @@ index 1b90f17..3ec55fa 100755
          self.click_sub = self.create_subscription(
              PointStamped,
              '/clicked_point',
-@@ -276,6 +297,7 @@ class ParticleFiler(Node):
+@@ -276,6 +311,7 @@ class ParticleFiler(Node):
          
          return
  
@@ -73,7 +87,7 @@ index 1b90f17..3ec55fa 100755
      def visualize(self):
          '''
          Publish various visualization messages.
-@@ -286,7 +308,7 @@ class ParticleFiler(Node):
+@@ -286,7 +322,7 @@ class ParticleFiler(Node):
          if self.pose_pub.get_subscription_count() > 0 and isinstance(self.inferred_pose, np.ndarray):
              # Publish the inferred pose for visualization
              ps = PoseStamped()
@@ -82,7 +96,28 @@ index 1b90f17..3ec55fa 100755
              ps.header.frame_id = 'map'
              ps.pose.position.x = self.inferred_pose[0]
              ps.pose.position.y = self.inferred_pose[1]
-@@ -419,6 +441,94 @@ class ParticleFiler(Node):
+@@ -340,12 +376,18 @@ class ParticleFiler(Node):
+         if not isinstance(self.laser_angles, np.ndarray):
+             self.get_logger().info('...Received first LiDAR message')
+             self.laser_angles = np.linspace(msg.angle_min, msg.angle_max, len(msg.ranges))
+-            self.downsampled_angles = np.copy(self.laser_angles[0::self.ANGLE_STEP]).astype(np.float32)
++            if self.get_parameter('beam_layout').value == 'boxed':
++                self.beam_idx = self.boxed_indices(
++                    self.laser_angles, int(self.get_parameter('des_lidar_beams').value),
++                    float(self.get_parameter('lidar_aspect_ratio').value))
++            else:
++                self.beam_idx = np.arange(0, len(msg.ranges), self.ANGLE_STEP)
++            self.downsampled_angles = np.copy(self.laser_angles[self.beam_idx]).astype(np.float32)
+             self.viz_queries = np.zeros((self.downsampled_angles.shape[0],3), dtype=np.float32)
+             self.viz_ranges = np.zeros(self.downsampled_angles.shape[0], dtype=np.float32)
+             self.get_logger().info(str(self.downsampled_angles.shape[0]))
+ 
+-        r = np.asarray(msg.ranges[::self.ANGLE_STEP], dtype=np.float32)
++        r = np.asarray(msg.ranges, dtype=np.float32)[self.beam_idx]
+         # Inf/NaN 처리: Inf는 최대거리로, NaN은 최대거리(또는 0)로 통일
+         r[~np.isfinite(r)] = self.MAX_RANGE_METERS
+         self.downsampled_ranges = r
+@@ -419,6 +461,94 @@ class ParticleFiler(Node):
          self.particles[:,2] = Utils.quaternion_to_angle(pose.orientation) + np.random.normal(loc=0.0,scale=0.4,size=self.MAX_PARTICLES)
          self.state_lock.release()
  
@@ -177,15 +212,100 @@ index 1b90f17..3ec55fa 100755
      def initialize_global(self):
          '''
          Spread the particle distribution over the permissible region of the state space.
-@@ -492,6 +602,7 @@ class ParticleFiler(Node):
+@@ -448,6 +578,9 @@ class ParticleFiler(Node):
+         and computed ranges from RangeLibc.
+         '''
+         self.get_logger().info('Precomputing sensor model')
++        if self.get_parameter('sensor_model').value == 'synpf':
++            self.precompute_sensor_model_synpf()
++            return
+         # sensor model constants
+         z_short = self.Z_SHORT
+         z_max   = self.Z_MAX
+@@ -492,6 +625,82 @@ class ParticleFiler(Node):
          if self.RANGELIB_VAR > 0:
              self.range_method.set_sensor_model(self.sensor_model_table)
  
++    # precompute_sensor_model_synpf 함수는 양진우 담당 (ForzaETH SynPF에서 이식)
++    def precompute_sensor_model_synpf(self):
++        '''
++        Sensor model table of SynPF, adapted from ForzaETH/particle_filter synPF.py
++        (MIT License, Copyright (c) 2024 ForzaETH). Unlike the original table here, the hit
++        Gaussian and the short-reading exponential are each normalized over the observable
++        range for every expected range d, and sigma/lambda are given in metres.
++        table[r, d] = P(observed r | expected d), columns normalized.
++        '''
++        z_hit = self.get_parameter('synpf_z_hit').value
++        z_short = self.get_parameter('synpf_z_short').value
++        z_max = self.get_parameter('synpf_z_max').value
++        z_rand = self.get_parameter('synpf_z_rand').value
++        sigma = self.get_parameter('synpf_sigma_hit').value / self.map_info.resolution
++        lam = self.get_parameter('synpf_lambda_short').value / self.map_info.resolution
++        w = int(self.MAX_RANGE_PX) + 1
++        r = np.arange(w, dtype=np.float64)[:, None]     # observed
++        d = np.arange(w, dtype=np.float64)[None, :]     # expected
++        gau = np.exp(-((d - r) ** 2) / (2.0 * sigma * sigma)) / (sigma * np.sqrt(2.0 * np.pi))
++        gau /= gau.sum(axis=0, keepdims=True)
++        expo = np.where(r <= d, lam * np.exp(-lam * r), 0.0)
++        expo /= np.maximum(expo.sum(axis=0, keepdims=True), 1e-300)
++        table = z_hit * gau + z_short * expo
++        table[int(self.MAX_RANGE_PX), :] += z_max
++        table[:int(self.MAX_RANGE_PX), :] += z_rand / self.MAX_RANGE_PX
++        table /= table.sum(axis=0, keepdims=True)
++        self.sensor_model_table = table
++        if self.RANGELIB_VAR > 0:
++            self.range_method.set_sensor_model(self.sensor_model_table)
++
++    # boxed_indices 함수는 양진우 담당 (ForzaETH SynPF에서 이식)
++    @staticmethod
++    def boxed_indices(angles, n_beams, aspect):
++        '''
++        "Boxed" beam layout of SynPF / TUM (Stahl et al., "ROS-based localization of a race
++        vehicle at high-speed using LIDAR", 2019), adapted from ForzaETH/particle_filter
++        synPF.py (MIT License). Each beam is intersected with a corridor of half-width 1 and
++        half-length `aspect` around the sensor; beams are then picked at equal spacing along
++        that outline, symmetric about the centre beam. Compared to equal angular spacing
++        this puts more beams far ahead along the track and fewer into the side walls.
++        '''
++        n = len(angles)
++        hits = np.zeros((2, n))
++        corners = [(aspect, 1.0), (aspect, -1.0), (-aspect, -1.0), (-aspect, 1.0)]
++        rays = 2.0 * aspect * np.array([np.cos(angles), np.sin(angles)])
++        for k in range(4):
++            x1, y1 = corners[k]
++            x2, y2 = corners[(k + 1) % 4]
++            for i in range(n):
++                x4, y4 = rays[0, i], rays[1, i]
++                den = (x1 - x2) * (-y4) - (y1 - y2) * (-x4)
++                if den == 0:
++                    continue
++                t = (x1 * (-y4) - y1 * (-x4)) / den
++                u = (x1 * (y1 - y2) - y1 * (x1 - x2)) / den
++                if 0 <= t <= 1.0 and 0 <= u <= 1.0:
++                    hits[:, i] = (u * x4, u * y4)
++        step = np.hypot(np.diff(hits[0]), np.diff(hits[1]))
++        spacing = step.sum() / (n_beams - 1)
++        mid = n // 2
++        picked = [mid]
++        idx, acc = mid + 1, 0.0
++        while len(picked) <= n_beams // 2 + 1 and idx < n - 1:
++            acc += step[idx]
++            if acc >= spacing:
++                acc = 0.0
++                picked.append(idx - 1)
++            idx += 1
++            if idx == n - 1:
++                picked.append(n - 1)
++                break
++        mirrored = [2 * picked[0] - i for i in reversed(picked[1:])]
++        out = np.array(mirrored + picked)
++        return out[(out >= 0) & (out < n)]
++
 +    # motion_model 함수의 TUM 분기는 양진우 담당 (ForzaETH SynPF에서 이식)
      def motion_model(self, proposal_dist, action):
          '''
          The motion model applies the odometry to the particle distribution. Since there the odometry
-@@ -505,6 +616,9 @@ class ParticleFiler(Node):
+@@ -505,6 +714,9 @@ class ParticleFiler(Node):
              - fixed random noise is not very realistic
              - ackermann model provides bad estimates at high speed
          '''
@@ -195,7 +315,7 @@ index 1b90f17..3ec55fa 100755
          # rotate the action into the coordinate space of each particle
          # t1 = time.time()
          cosines = np.cos(proposal_dist[:,2])
-@@ -519,6 +633,47 @@ class ParticleFiler(Node):
+@@ -519,6 +731,47 @@ class ParticleFiler(Node):
          proposal_dist[:,1] += np.random.normal(loc=0.0,scale=self.MOTION_DISPERSION_Y,size=self.MAX_PARTICLES)
          proposal_dist[:,2] += np.random.normal(loc=0.0,scale=self.MOTION_DISPERSION_THETA,size=self.MAX_PARTICLES)
  
@@ -243,7 +363,7 @@ index 1b90f17..3ec55fa 100755
      def sensor_model(self, proposal_dist, obs, weights):
          '''
          This function computes a probablistic weight for each particle in the proposal distribution.
-@@ -695,6 +850,7 @@ class ParticleFiler(Node):
+@@ -695,6 +948,7 @@ class ParticleFiler(Node):
          # returns the expected value of the pose given the particle distribution
          return np.dot(self.particles.transpose(), self.weights)
  
@@ -251,7 +371,7 @@ index 1b90f17..3ec55fa 100755
      def update(self):
          '''
          Apply the MCL function to update particle filter state. 
-@@ -711,7 +867,14 @@ class ParticleFiler(Node):
+@@ -711,7 +965,14 @@ class ParticleFiler(Node):
  
                  t1 = time.time()
                  observation = np.copy(self.downsampled_ranges).astype(np.float32)
