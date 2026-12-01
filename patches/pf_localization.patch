@@ -1,3 +1,22 @@
+diff --git a/particle_filter/config/localize.yaml b/particle_filter/config/localize.yaml
+index cfbf401..5d20644 100755
+--- a/particle_filter/config/localize.yaml
++++ b/particle_filter/config/localize.yaml
+@@ -11,8 +11,12 @@ particle_filter:
+     viz: 1
+     max_viz_particles: 60
+     # ray marching method
+-    range_method: 'rm'
+-    theta_discretization: 112
++    # 'rm' -> 'glt' — 양진우 담당. 미리 계산한 거리표(Giant LUT)로 광선 계산이 약 5배 빠름(13.8 -> 2.7 ms/갱신).
++    # 노트북 실주행(장애물 3/5개, seed 7/42/100, 각 90초): 무충돌 랩 합계 13 -> 30, 충돌 4 -> 2.
++    range_method: 'glt'
++    # 112 -> 360 (1도 칸) — 양진우 담당. GLT는 방향을 칸으로 근사하므로 112칸(3.2도)에서는 heading p95가
++    # 0.57 -> 0.89도로 나빠졌고, 360칸에서 0.62도로 회복. 표 메모리 약 260 MB.
++    theta_discretization: 360
+     # range data filtering
+     max_range: 30
+     fine_timing: 0
 diff --git a/particle_filter/package.xml b/particle_filter/package.xml
 index 7a17dd9..9ac2595 100755
 --- a/particle_filter/package.xml
