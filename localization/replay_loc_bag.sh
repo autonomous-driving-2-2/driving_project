@@ -9,6 +9,9 @@
 #   REP_ARGS="-p forward_predict:=false"   frenet_odom_republisher parameter overrides
 #   EKF_YAML=<file>                        EKF parameters instead of state_estimation/config/ekf_sim.yaml
 #   OBST=5 [OBST_SEED=0]                    add 5 unmapped obstacles to the scan (scan_obstacle_relay.py)
+#   KIDNAP="40 80 120" [KIDNAP_SHIFT=6]      wrong /initialpose at those bag times (kidnap_test.py);
+#                                           /pf/see_through is logged to health.csv. The watchdog is
+#                                           off by default: add PF_ARGS="-p relocalize:=true".
 # Note: the recorder's "age" is wall-clock based and meaningless in replay.
 BAG=$(realpath "$1"); OUT=$(realpath -m "$2"); NOISE=${3:-none}; NSEED=${4:-0}
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -44,6 +47,7 @@ fi
 sleep 10
 DUR=$(ros2 bag info "$BAG" | awk '/Duration/{gsub("s","",$2); print int($2)+1}')
 start "python3 $HERE/pose_error_recorder.py --out '$OUT/pose_error.csv' --duration $((DUR+8))" rec
+start "python3 $HERE/kidnap_test.py --out '$OUT/health.csv' --shift ${KIDNAP_SHIFT:-6} --at $KIDNAP" kid
 sleep 2
 ros2 bag play "$BAG" --clock $PLAY_ARGS > "$OUT/play.log" 2>&1
 sleep 8
