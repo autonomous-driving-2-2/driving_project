@@ -9,7 +9,8 @@
 #   LAPTOP=1  pins node groups to cores, closes RViz and sets OMP_WAIT_POLICY=PASSIVE
 #             (needed on 8-core laptops; leave unset on the lab PC).
 #   VIZ=1     keeps RViz open.
-#   PF_ARGS="-p range_method:=glt"  restarts the particle filter with parameter overrides (A/B tests).
+#   PF_ARGS="-p range_method:=glt"  restarts the particle filter with parameter overrides (A/B tests),
+#             e.g. PF_ARGS="-p relocalize:=true" for the lost-pose watchdog.
 #   NOISE=mid adds odometry/IMU noise for the EKF (noise_relay.py; none|low|mid|high), to rehearse
 #             the evaluation's sensor noise. Test only.
 #   REC=1     also runs pose_error_recorder.py (localization error vs GT, scored offline only).
@@ -72,12 +73,15 @@ done; done
 python3 - "$OUT" "$POSE" <<'PY'
 import glob, json, os, sys
 out, pose = sys.argv[1], sys.argv[2]
-print(f"\n{'run':28s} {'laps':>4s} {'clean_laps':>10s} {'best_lap':>9s} {'collisions':>10s}")
+print(f"\n{'run':28s} {'laps':>4s} {'clean_laps':>10s} {'best_lap':>9s} {'collisions':>10s} {'reloc':>5s}")
 for run in sorted(glob.glob(os.path.join(out, f'{pose}_obs*'))):
     files = sorted(glob.glob(os.path.join(run, 'race_result', '*.json')))
     if not files:
         print(f'{os.path.basename(run):28s} no result'); continue
     d = json.load(open(files[-1]))
+    # particle filter watchdog re-initializations (relocalize:=true), from the pf/sim node logs
+    reloc = sum(open(f, errors='ignore').read().count('RELOCALIZED')
+                for f in glob.glob(os.path.join(run, '*.log')))
     d['laps'] = d['laps'][:10]          # a run ends after 10 laps
     clean = 0
     for lap in d['laps']:
@@ -87,6 +91,7 @@ for run in sorted(glob.glob(os.path.join(out, f'{pose}_obs*'))):
     counted = [l['time'] for l in d['laps'] if not l['total'] and not l.get('partial')]
     best = min(counted) if counted else None
     print(f"{os.path.basename(run):28s} {d['laps_completed']:4d} {clean:10d} "
-          f"{best if best is not None else '-':>9} {d['collisions']['total']:10d}")
-print('lap count = consecutive collision-free laps (max 10); best lap = fastest clean full lap')
+          f"{best if best is not None else '-':>9} {d['collisions']['total']:10d} {reloc:5d}")
+print('lap count = consecutive collision-free laps (max 10); best lap = fastest clean full lap; '
+      'reloc = particle filter re-initializations')
 PY
