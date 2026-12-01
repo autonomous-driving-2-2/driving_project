@@ -11,7 +11,7 @@ index 7a17dd9..9ac2595 100755
    <depend>nav2_msgs</depend>
    <depend>nav2_map_server</depend>
 diff --git a/particle_filter/particle_filter/particle_filter.py b/particle_filter/particle_filter/particle_filter.py
-index 1b90f17..1830978 100755
+index 1b90f17..73ddaa7 100755
 --- a/particle_filter/particle_filter/particle_filter.py
 +++ b/particle_filter/particle_filter/particle_filter.py
 @@ -25,8 +25,10 @@ import rclpy
@@ -25,7 +25,7 @@ index 1b90f17..1830978 100755
  import time
  from threading import Lock
  from particle_filter import utils as Utils
-@@ -85,6 +87,32 @@ class ParticleFiler(Node):
+@@ -85,6 +87,33 @@ class ParticleFiler(Node):
          self.declare_parameter('motion_dispersion_theta')
          self.declare_parameter('scan_topic')
          self.declare_parameter('odometry_topic')
@@ -36,6 +36,7 @@ index 1b90f17..1830978 100755
 +        self.declare_parameter('init_candidates', 60000)
 +        # 'tum' (SynPF / TUM model, motion-scaled noise) or 'default' (fixed noise, original).
 +        self.declare_parameter('motion_model', 'default')
++        self.declare_parameter('pose_stamp_source', 'scan')   # 'scan' or 'odom' (EKF sample)
 +        self.declare_parameter('alpha_1_tum', 0.5)    # rotation -> rotation noise
 +        self.declare_parameter('alpha_2_tum', 0.015)  # translation -> rotation noise (inverse)
 +        self.declare_parameter('alpha_3_tum', 1.0)    # translation -> translation noise
@@ -58,15 +59,16 @@ index 1b90f17..1830978 100755
  
          # parameters
          self.ANGLE_STEP           = self.get_parameter('angle_step').value
-@@ -126,6 +154,7 @@ class ParticleFiler(Node):
+@@ -126,6 +155,8 @@ class ParticleFiler(Node):
          self.range_method = None
          self.last_time = None
          self.last_stamp = None
 +        self.pose_stamp = None
++        self.scan_stamp = None
          self.first_sensor_update = True
          self.state_lock = Lock()
  
-@@ -185,6 +214,12 @@ class ParticleFiler(Node):
+@@ -185,6 +216,12 @@ class ParticleFiler(Node):
              '/initialpose',
              self.clicked_pose,
              1)
@@ -79,7 +81,7 @@ index 1b90f17..1830978 100755
          self.click_sub = self.create_subscription(
              PointStamped,
              '/clicked_point',
-@@ -276,6 +311,7 @@ class ParticleFiler(Node):
+@@ -276,6 +313,7 @@ class ParticleFiler(Node):
          
          return
  
@@ -87,7 +89,7 @@ index 1b90f17..1830978 100755
      def visualize(self):
          '''
          Publish various visualization messages.
-@@ -286,7 +322,7 @@ class ParticleFiler(Node):
+@@ -286,7 +324,7 @@ class ParticleFiler(Node):
          if self.pose_pub.get_subscription_count() > 0 and isinstance(self.inferred_pose, np.ndarray):
              # Publish the inferred pose for visualization
              ps = PoseStamped()
@@ -96,7 +98,7 @@ index 1b90f17..1830978 100755
              ps.header.frame_id = 'map'
              ps.pose.position.x = self.inferred_pose[0]
              ps.pose.position.y = self.inferred_pose[1]
-@@ -340,12 +376,18 @@ class ParticleFiler(Node):
+@@ -340,12 +378,19 @@ class ParticleFiler(Node):
          if not isinstance(self.laser_angles, np.ndarray):
              self.get_logger().info('...Received first LiDAR message')
              self.laser_angles = np.linspace(msg.angle_min, msg.angle_max, len(msg.ranges))
@@ -114,10 +116,11 @@ index 1b90f17..1830978 100755
  
 -        r = np.asarray(msg.ranges[::self.ANGLE_STEP], dtype=np.float32)
 +        r = np.asarray(msg.ranges, dtype=np.float32)[self.beam_idx]
++        self.scan_stamp = msg.header.stamp
          # Inf/NaN 처리: Inf는 최대거리로, NaN은 최대거리(또는 0)로 통일
          r[~np.isfinite(r)] = self.MAX_RANGE_METERS
          self.downsampled_ranges = r
-@@ -419,6 +461,94 @@ class ParticleFiler(Node):
+@@ -419,6 +464,94 @@ class ParticleFiler(Node):
          self.particles[:,2] = Utils.quaternion_to_angle(pose.orientation) + np.random.normal(loc=0.0,scale=0.4,size=self.MAX_PARTICLES)
          self.state_lock.release()
  
@@ -212,7 +215,7 @@ index 1b90f17..1830978 100755
      def initialize_global(self):
          '''
          Spread the particle distribution over the permissible region of the state space.
-@@ -448,6 +578,9 @@ class ParticleFiler(Node):
+@@ -448,6 +581,9 @@ class ParticleFiler(Node):
          and computed ranges from RangeLibc.
          '''
          self.get_logger().info('Precomputing sensor model')
@@ -222,7 +225,7 @@ index 1b90f17..1830978 100755
          # sensor model constants
          z_short = self.Z_SHORT
          z_max   = self.Z_MAX
-@@ -492,6 +625,82 @@ class ParticleFiler(Node):
+@@ -492,6 +628,82 @@ class ParticleFiler(Node):
          if self.RANGELIB_VAR > 0:
              self.range_method.set_sensor_model(self.sensor_model_table)
  
@@ -305,7 +308,7 @@ index 1b90f17..1830978 100755
      def motion_model(self, proposal_dist, action):
          '''
          The motion model applies the odometry to the particle distribution. Since there the odometry
-@@ -505,6 +714,9 @@ class ParticleFiler(Node):
+@@ -505,6 +717,9 @@ class ParticleFiler(Node):
              - fixed random noise is not very realistic
              - ackermann model provides bad estimates at high speed
          '''
@@ -315,7 +318,7 @@ index 1b90f17..1830978 100755
          # rotate the action into the coordinate space of each particle
          # t1 = time.time()
          cosines = np.cos(proposal_dist[:,2])
-@@ -519,6 +731,47 @@ class ParticleFiler(Node):
+@@ -519,6 +734,47 @@ class ParticleFiler(Node):
          proposal_dist[:,1] += np.random.normal(loc=0.0,scale=self.MOTION_DISPERSION_Y,size=self.MAX_PARTICLES)
          proposal_dist[:,2] += np.random.normal(loc=0.0,scale=self.MOTION_DISPERSION_THETA,size=self.MAX_PARTICLES)
  
@@ -363,7 +366,7 @@ index 1b90f17..1830978 100755
      def sensor_model(self, proposal_dist, obs, weights):
          '''
          This function computes a probablistic weight for each particle in the proposal distribution.
-@@ -695,6 +948,7 @@ class ParticleFiler(Node):
+@@ -695,6 +951,7 @@ class ParticleFiler(Node):
          # returns the expected value of the pose given the particle distribution
          return np.dot(self.particles.transpose(), self.weights)
  
@@ -371,7 +374,7 @@ index 1b90f17..1830978 100755
      def update(self):
          '''
          Apply the MCL function to update particle filter state. 
-@@ -702,6 +956,11 @@ class ParticleFiler(Node):
+@@ -702,6 +959,11 @@ class ParticleFiler(Node):
          Ensures the state is correctly initialized, and acquires the state lock before proceeding.
          '''
          if self.lidar_initialized and self.odom_initialized and self.map_initialized:
@@ -383,7 +386,7 @@ index 1b90f17..1830978 100755
              if self.state_lock.locked():
                  self.get_logger().info('Concurrency error avoided')
              else:
-@@ -711,7 +970,14 @@ class ParticleFiler(Node):
+@@ -711,7 +973,18 @@ class ParticleFiler(Node):
  
                  t1 = time.time()
                  observation = np.copy(self.downsampled_ranges).astype(np.float32)
@@ -392,9 +395,13 @@ index 1b90f17..1830978 100755
 +                    self.pending_raceline = None
 +                    self.raceline_initialized = True
                  action = np.copy(self.odometry_data)
-+                # The particles describe the car at the odometry sample that ended this motion
-+                # step, not at the time the update finishes; stamp the estimate accordingly.
-+                self.pose_stamp = self.last_stamp
++                # Stamp the estimate with the time it describes, not the time the update ends.
++                # The scan decides where the particles end up, and scans (~100 Hz) are usually
++                # newer than the EKF sample that triggers the update (EKF output lags ~10 ms);
++                # stamping with the EKF time put the estimate ~10 ms ahead of its stamp.
++                stamp_param = self.get_parameter('pose_stamp_source').value
++                self.pose_stamp = self.scan_stamp if (stamp_param == 'scan' and self.scan_stamp is not None) \
++                    else self.last_stamp
                  self.odometry_data = np.zeros(3)
  
                  # run the MCL update algorithm
@@ -458,7 +465,7 @@ index ae6c81e..377a9ca 100755
  # value (variance) to a large value will result in rapid convergence for initial measurements of the variable in
  # question. Users should take care not to use large values for variables that will not be measured directly. The values
 diff --git a/utilities/nodes/frenet_odom_republisher/frenet_odom_republisher/frenet_odom_republisher_node.py b/utilities/nodes/frenet_odom_republisher/frenet_odom_republisher/frenet_odom_republisher_node.py
-index 407e792..7d57a82 100755
+index 407e792..c58dd1c 100755
 --- a/utilities/nodes/frenet_odom_republisher/frenet_odom_republisher/frenet_odom_republisher_node.py
 +++ b/utilities/nodes/frenet_odom_republisher/frenet_odom_republisher/frenet_odom_republisher_node.py
 @@ -1,4 +1,8 @@
@@ -485,7 +492,7 @@ index 407e792..7d57a82 100755
  
          # ----------------- Publishers -----------------
          # Frenet 토픽
-@@ -69,13 +81,72 @@ class FrenetOdomRepublisher(Node):
+@@ -69,13 +81,80 @@ class FrenetOdomRepublisher(Node):
      def pose_callback(self, msg: PoseStamped):
          self.latest_pose = msg
  
@@ -493,9 +500,17 @@ index 407e792..7d57a82 100755
 +    def odom_at(self, t):
 +        '''EKF pose (x, y, yaw) in the odom frame interpolated to time t, or None.'''
 +        ts = self.odom_hist_t
-+        i = bisect.bisect_left(ts, t)
-+        if i == 0 or i >= len(ts):
++        if len(ts) < 2:
 +            return None
++        i = bisect.bisect_left(ts, t)
++        if i == 0:
++            return None
++        if i >= len(ts):
++            # t is newer than the last EKF sample (the localization pose is stamped with the
++            # scan time, which can lead the EKF by ~10 ms): extrapolate the last segment.
++            if t - ts[-1] > 0.05:
++                return None
++            i = len(ts) - 1
 +        t0, t1 = ts[i - 1], ts[i]
 +        a = (t - t0) / (t1 - t0) if t1 > t0 else 0.0
 +        _, x0, y0, h0 = self.odom_hist[i - 1]
@@ -513,7 +528,7 @@ index 407e792..7d57a82 100755
 +        t_pose = pose_msg.header.stamp.sec + pose_msg.header.stamp.nanosec * 1e-9
 +        t_now = odom_msg.header.stamp.sec + odom_msg.header.stamp.nanosec * 1e-9
 +        age = t_now - t_pose
-+        if age < 0.0 or age > self.max_predict_age:
++        if age < -0.05 or age > self.max_predict_age:
 +            return None
 +        then = self.odom_at(t_pose)
 +        if then is None:
