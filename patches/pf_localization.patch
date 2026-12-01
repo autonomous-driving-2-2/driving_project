@@ -11,7 +11,7 @@ index 7a17dd9..9ac2595 100755
    <depend>nav2_msgs</depend>
    <depend>nav2_map_server</depend>
 diff --git a/particle_filter/particle_filter/particle_filter.py b/particle_filter/particle_filter/particle_filter.py
-index 1b90f17..b3c362f 100755
+index 1b90f17..1830978 100755
 --- a/particle_filter/particle_filter/particle_filter.py
 +++ b/particle_filter/particle_filter/particle_filter.py
 @@ -25,8 +25,10 @@ import rclpy
@@ -371,7 +371,19 @@ index 1b90f17..b3c362f 100755
      def update(self):
          '''
          Apply the MCL function to update particle filter state. 
-@@ -711,7 +965,14 @@ class ParticleFiler(Node):
+@@ -702,6 +956,11 @@ class ParticleFiler(Node):
+         Ensures the state is correctly initialized, and acquires the state lock before proceeding.
+         '''
+         if self.lidar_initialized and self.odom_initialized and self.map_initialized:
++            # In raceline mode, publish nothing until the raceline-based init has run: the
++            # placeholder global spread would otherwise be published as a pose (metres off).
++            if self.init_mode == 'raceline' and not self.raceline_initialized \
++                    and self.pending_raceline is None:
++                return
+             if self.state_lock.locked():
+                 self.get_logger().info('Concurrency error avoided')
+             else:
+@@ -711,7 +970,14 @@ class ParticleFiler(Node):
  
                  t1 = time.time()
                  observation = np.copy(self.downsampled_ranges).astype(np.float32)
