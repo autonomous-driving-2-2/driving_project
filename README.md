@@ -17,6 +17,7 @@ forza_ws/
 ├── tuning/              # 파라미터 튜닝 도구
 ├── tln_planner/         # MPPI 예측 필터·TLN 예외상황 대응 (양진우)
 ├── maps/berlin/         # Berlin 지도와 기준경로
+├── localization/        # 측위 시험·평가 도구 (양진우)
 └── patches/             # race_stack에 적용할 패치
 ```
 
@@ -31,18 +32,28 @@ git clone https://github.com/jimin1203/misys-forza-2026.git race_stack
 
 ## 최초 한 번 · 패치 적용과 빌드
 
-`race_stack`은 별도 저장소라서 컨트롤러 변경은 `patches/controller_mppi.patch`로 공유합니다.
+`race_stack`은 별도 저장소라서 변경은 패치로 공유합니다. 컨트롤러는 `patches/controller_mppi.patch`,
+측위(파티클 필터·EKF·위치 재발행)는 `patches/pf_localization.patch`입니다.
 패치 기준은 `race_stack` 커밋 `bfba899`입니다. PNG 지도 로딩을 위해 `libpng-dev`가 필요합니다.
 
 ```bash
 cd ~/forza_ws
-git -C race_stack apply --check ../patches/controller_mppi.patch
-git -C race_stack apply ../patches/controller_mppi.patch
+git -C race_stack apply --check ../patches/controller_mppi.patch ../patches/pf_localization.patch
+git -C race_stack apply ../patches/controller_mppi.patch ../patches/pf_localization.patch
 cp -a maps/berlin race_stack/stack_master/maps/
 source /opt/ros/humble/setup.bash
 source race_stack/install/setup.bash
 cd race_stack
 colcon build --packages-select controller_cpp stack_master --symlink-install
+colcon build --packages-select particle_filter frenet_odom_republisher state_estimation
+```
+
+이미 예전 `pf_localization.patch`를 적용했다면, 해당 파일을 되돌린 뒤 새 패치를 적용합니다.
+
+```bash
+cd ~/forza_ws/race_stack
+git checkout bfba899 -- particle_filter utilities/nodes/frenet_odom_republisher state_estimation
+git apply ../patches/pf_localization.patch
 ```
 
 이전 버전의 `controller_mppi.patch`를 이미 적용했다면, 예전 파일을 되돌린 뒤 새 패치를 적용합니다.
@@ -67,8 +78,8 @@ export ROS_DOMAIN_ID=89 ROS_LOCALHOST_ONLY=1   # 다른 주행과 토픽이 섞�
 ```
 
 ```bash
-# 터미널 1 · 시뮬레이터, RViz, GT 위치
-ros2 launch stack_master base_system_launch.xml map_name:=berlin pose_source:=gt
+# 터미널 1 · 시뮬레이터, RViz, 측위(파티클 필터 + EKF)
+ros2 launch stack_master base_system_launch.xml map_name:=berlin
 
 # 터미널 2 · 장애물과 랩 기록 (터미널 1이 뜬 뒤)
 ros2 launch race_manager race_manager_launch.xml map_name:=berlin seed:=2026 num_obstacles:=9 plot:=true
@@ -80,6 +91,9 @@ python3 ~/forza_ws/mppi_planner/ros_node.py --cpp-pp --race-stack ~/forza_ws/rac
 ros2 launch controller_cpp mppi_controller_launch.xml map_name:=berlin
 ```
 
+- 주행 위치는 파티클 필터 추정값입니다(`pose_source` 기본값 `pf`). 시작 위치를 찍어 줄 필요 없이
+  첫 스캔에서 레이스라인 주변을 탐색해 스스로 위치를 잡습니다(약 1초). GT(`pose_source:=gt`)는
+  주행에 쓰지 않습니다(평가 감점). 비교 실험용으로만 아래 "측위" 절을 참고하세요.
 - 정지할 때는 터미널 4 → 3 → 2 → 1 순서로 Ctrl+C 합니다.
 - `/drive`를 발행하는 다른 컨트롤러를 같은 도메인에서 함께 실행하지 않습니다.
 - 랩 기록은 터미널 2를 실행한 폴더의 `race_result/`에 저장됩니다.
@@ -90,6 +104,8 @@ ros2 launch controller_cpp mppi_controller_launch.xml map_name:=berlin
 |---|---|
 | `ros2 topic info /local_waypoints --verbose` | 발행자 1개, `mppi_planner` |
 | `ros2 topic info /drive --verbose` | 발행자 1개, `mppi_controller` |
+| `ros2 topic info /car_state/odom --verbose` | 발행자 1개 `frenet_odom_republisher`, 구독자에 `mppi_controller` |
+| `ros2 node info /mppi_controller \| grep odom` | `/car_state/odom` (`/car_state/odom_GT`가 아니어야 함) |
 
 RViz에서 **Add → By topic**으로 `/mppi_controller/reference`(따라가는 경로), `/mppi_controller/prediction`(예측 궤적)을 추가하면 컨트롤러 동작을 볼 수 있습니다.
 
@@ -102,7 +118,7 @@ RViz에서 **Add → By topic**으로 `/mppi_controller/reference`(따라가는 
 - 충돌 위험이 생기면 여유가 큰 쪽으로 조향하며 제동합니다. 후진 명령은 내보내지 않습니다.
 - 장애물이 멀 때는 레이스라인 근처에 머물다가 가능한 한 늦게 비켜 갑니다(`late_gain`, `late_distance`). 차가 실제로 한쪽으로 0.1 m 이상 나가기 전까지는 새 정보를 보고 반대쪽으로 바꿀 수 있습니다. 대신 좌우로 오락가락하지 않도록 약한 히스테리시스를 둡니다.
 - 시뮬레이터가 잠시 멈추면(모든 입력이 동시에 끊김) 정지 명령이나 초기화 없이 그대로 기다립니다. 장애물 기억 시간은 시뮬레이션 시간으로 셉니다.
-- 라이다 스캔은 스캔과 같은 순간의 차 위치로 지도 좌표에 올립니다(`odom_pose_for_scan`). map 좌표 오도메트리(`/car_state/odom_GT`)는 스캔과 시각이 같지만, `/car_state/pose`는 평균 약 19 ms 어긋납니다. 어긋난 위치로 투영하면 벽 점이 빈 공간에 가짜 장애물로 나타나 좁은 통로를 막았습니다.
+- 라이다 스캔은 스캔과 같은 순간의 차 위치로 지도 좌표에 올립니다(`odom_pose_for_scan`). map 좌표 오도메트리(`/car_state/odom_GT`)는 스캔과 시각이 같지만, `/car_state/pose`는 평균 약 19 ms 어긋납니다. 어긋난 위치로 투영하면 벽 점이 빈 공간에 가짜 장애물로 나타나 좁은 통로를 막았습니다. (측위 적용 후에는 `odom_topic` 기본값이 `/car_state/odom`입니다. 파티클 필터 위치를 스캔 시각으로 찍고 EKF 이동량으로 현재 시각까지 예측한 map 좌표 오도메트리이며, 스캔 투영 방식은 같습니다. 아래 "측위" 절 참고.)
 - 같은 순간의 위치가 스캔보다 약 10 ms 늦게 들어오므로, 그 사이 차가 움직인 만큼 속도와 회전 속도로 보정합니다(`extrapolate_scan_pose`). 가짜 장애물 점 비율이 25%에서 1%로 줄었습니다.
 - 회피 경로의 속도를 정할 때 곡률은 0.8 m 구간으로 계산합니다(`raceline_curvature_window`). 경로를 칸으로 나눠 생기는 가짜 곡률 때문에 코너마다 감속하던 문제를 줄인 것입니다.
 - 장애물 근처 통과 속도는 2.2 + 17 × (여유 − 0.18) m/s를 넘지 않게 합니다(`clearance_speed_base`, `clearance_speed_gain_avoid`).
@@ -170,6 +186,99 @@ Berlin, 장애물 9개 요청, seed당 100초, 시뮬레이터 시간 기준이�
 - 장애물 두 개가 1 m 정도 간격으로 엇갈려 붙어 있으면, 뒤 장애물이 늦게 보여서 방향을 정한 뒤에 막다른 길인 것을 알게 될 때가 있습니다. 그 자리에서 충돌 없이 멈춥니다.
 - seed 2026 5랩째 배치는 오프라인 경로 탐색으로 확인한 결과, 안전 여유(2 cm)를 두고는 통과할 경로가 없습니다.
 - 최고속도 9 m/s, 횡가속도 8은 비상 재계산을 넣은 뒤에도 충돌이 1번 나서 채택하지 않았습니다.
+
+## 측위 (양진우)
+
+평가 규칙상 주행 중 Ground Truth(자차 위치 등)를 쓰면 감점이라, 주행 위치를 라이다 기반 파티클 필터(PF)로 바꿨습니다.
+변경은 `patches/pf_localization.patch`(race_stack의 `particle_filter`, `frenet_odom_republisher`, `state_estimation`)와
+`patches/controller_mppi.patch`의 `odom_topic` 인자입니다.
+
+```
+/scan ─┐
+       ├─ particle_filter ── /pf/viz/inferred_pose (스캔 시각) ─┐
+/early_fusion/odom (EKF: 오도메트리 속도 + IMU yaw rate) ───────┴─ frenet_odom_republisher
+                                                                     └─ /car_state/pose, /car_state/odom (EKF 이동량으로 현재 시각까지 예측, 50 Hz)
+                                                                          → MPPI 플래너, C++ MPPI 컨트롤러
+```
+
+| 변경 | 이유 | 효과 |
+|---|---|---|
+| PF 위치에 측정 시각을 찍음 (`pose_stamp_source`, 기본 `scan`) | 계산이 끝난 시각을 찍어 소비자는 항상 과거 위치를 받았음. EKF 시각을 찍으면 스캔(더 최신)보다 ~10 ms 앞서 나감 | 위치 RMSE 11.2 → 3.4 cm, heading p95 → 0.57° |
+| 레이스라인 기반 자동 초기화 (`init_mode`, 기본 `raceline`) | 기존 전역 초기화는 Berlin에서 수렴 실패(16 m 오차). 사람이 시작 위치를 찍어야 했음 | 레이스라인 주변 후보 6만 개를 첫 스캔으로 채점, 0.75초 만에 수렴. 맵 데이터와 실시간 스캔만 사용, 좌표 하드코딩 없음 |
+| 초기화 전에는 위치를 내보내지 않음 | 첫 1초 동안 엉터리 위치(수 m 오차)가 컨트롤러로 나갔음 | 시작 직후 이상값 제거 |
+| 위치 전방 예측 (`frenet_odom_republisher`, `forward_predict`) | PF 위치가 50~80 ms 늦게 도착 (8.5 m/s에서 ~0.5 m) | 도착 지연 p50 8~12 ms, p95 ~23 ms |
+| EKF: IMU 방향(orientation) 대신 yaw rate만 융합 | 평가 때 IMU에 노이즈가 들어가면 heading이 흔들려 벽이 가짜 장애물로 보임 | 노이즈 강함에서 heading p95 3.10 → 0.84°, 가짜 장애물 2.48 → 0.21 % |
+| EKF: vx, vy 프로세스 노이즈 0.025 → 2.0 | EKF 속도가 실제보다 64 ms 늦게 따라가 급제동 때 위치 예측이 앞서 나감 | 지연 6 ms, 노이즈 강건성 유지 |
+| 거리 계산 `range_method: glt`, `theta_discretization: 360` (`localize.yaml`) | 기존 레이마칭은 갱신당 ~14 ms라 부하가 크면 PF가 갱신을 건너뜀. SynPF가 쓰는 lookup table 방식 | 광선 계산 5배 빠름, 정확도 동일(heading p95 0.62°). 노트북 실주행 무충돌 랩 13 → 30, 충돌 4 → 2 |
+| 컨트롤러 `odom_topic` 기본값 `/car_state/odom` | 기존 `/car_state/odom_GT`(GT) 사용 제거 | GT 비교 실험 때만 `odom_topic:=/car_state/odom_GT` |
+
+**GT 사용 점검 (레이스 실행 경로 전체):**
+- `state_estimation/config/ekf_sim.yaml`의 `odom0: /car_state/odom_GT`: 시뮬레이터의 유일한 오도메트리 토픽(이름만 GT).
+  EKF는 이 토픽의 **속도 vx, vy만** 융합하고(`odom0_config`의 위치·방향 항목은 false) 위치는 읽지 않습니다. 실차의 휠 오도메트리에 해당합니다.
+- `mppi_planner/ros_node.py`의 `/car_state/pose_GT` 구독은 `--debug`일 때만 켜집니다(기본 실행에서 꺼짐).
+- `pose_source:=gt`, `odom_topic:=/car_state/odom_GT`는 비교 실험용 옵션이며 기본값이 아닙니다.
+- `race_manager`는 채점기라 GT를 읽습니다(수정 금지 대상).
+
+### 시도했으나 채택하지 않은 것 (기여 기록용, 최종 코드에서는 기본값 꺼짐)
+
+외부 연구 SynPF(Lim et al., *Robustness Evaluation of Localization Techniques for Autonomous Racing*, DATE 2024;
+[ForzaETH/particle_filter](https://github.com/ForzaETH/particle_filter), MIT License)의 기법을 이식해 같은 녹화 데이터로 비교했습니다.
+시뮬레이터 스캔이 깨끗해 기존 PF와 차이가 없거나 오히려 나빠서 옵션으로만 남겼습니다.
+
+| 옵션 | 내용 | 결과 |
+|---|---|---|
+| `motion_model:=tum` | 이동량에 비례하는 노이즈, 고속일수록 heading 노이즈 축소 | 위치 RMSE 4 → 7~9 cm, heading 순간 뒤집힘 발생 |
+| `sensor_model:=synpf` | 정규화된 hit/short 분포, 미터 단위 시그마 | 노이즈 없음에서 동일, 강한 노이즈 실주행에서 위치 상실 1회 |
+| `beam_layout:=boxed` | 차 주변 직사각형 통로에 빔 21개를 균등 배치 | 계산은 가벼우나 정확도 이득 없음 |
+
+### 측위 성능 지표와 시험 도구 (`localization/`)
+
+우리 스택 기준 지표: **가짜 장애물 비율**(컨트롤러와 같은 방식으로 스캔을 투영했을 때 벽에서 10 cm 넘게 떨어진 점의 비율),
+위치·heading 오차, 위치 도착 지연, 시작 수렴. GT는 오프라인 채점에만 쓰고 차에는 전달하지 않습니다.
+
+| 도구 | 용도 |
+|---|---|
+| `pose_error_recorder.py` | 주행 위치를 GT와 시각 기준으로 비교, 가짜 장애물 비율 계산 |
+| `record_loc_bag.sh` / `replay_loc_bag.sh` | 센서 데이터를 한 번 녹화해 여러 설정에 똑같이 재생 (공정한 A/B 비교) |
+| `noise_relay.py` | 오도메트리·IMU에 노이즈 주입 (평가 노이즈 대비, 세기 none/low/mid/high) |
+| `scan_obstacle_relay.py` | 재생 스캔에 맵에 없는 장애물 합성 (장애물 1/3/5개 대비) |
+| `run_loc_test.sh` | PF 위치로 기본 PP를 주행시키며 측위 측정 |
+| `run_race_eval.sh` | 평가 형식(장애물 1/3/5, 3분, 10바퀴)으로 전체 스택 실행, pf/gt 랩 기록 표 |
+
+녹화 재생 결과 (Berlin 153초, 위치 RMSE / heading p95 / 가짜 장애물):
+
+| 조건 | 결과 |
+|---|---|
+| 노이즈 없음 | 3.2 cm / 0.57° / 0.07 % |
+| 노이즈 강함 | 3.6 cm / 0.62° / 0.07 % |
+| 장애물 5개 + 노이즈 강함 | 3.5 cm / 0.57° / +0.05 %p (실제 장애물 점 제외) |
+| (참고) 기존 EKF 설정, 노이즈 강함 | 4.2 cm / 3.10° / 2.48 % |
+
+노트북 실주행 (`run_race_eval.sh`, `LAPTOP=1`, Berlin, seed 2026, 평가 형식 180초·최대 10바퀴, 무충돌 연속 랩 / 최고 랩):
+
+| 장애물 | pf (측위) | gt (비교용) |
+|---|---|---|
+| 1개 | 10 / 10.42초 | 10 / 10.615초 |
+| 3개 | 3 / 10.949초 (벽 충돌, 직전 1초 측위 오차 3.3 cm·0.3°) | 5 / 10.541초 (충돌) |
+| 5개 | 4 / 11.44초 (장애물 옆 멈춤) | 4 / 10.886초 (멈춤) |
+
+장애물 3/5개, seed 7·42·100, 각 90초 6회 합계: pf 무충돌 랩 30·충돌 2, gt 18·충돌 2.
+
+센서 노이즈를 넣은 pf 실주행 (`NOISE=mid|high`, seed 2026, 120초): 측위 위치 p95 5.5~7.6 cm, heading p95 0.60~0.80°,
+측위 때문에 늘어난 가짜 장애물 0.00~0.10 %p. 무충돌 랩: 중간 노이즈 장애물 1개 10바퀴(10.665초)·3개 5바퀴(충돌 없음),
+강한 노이즈 장애물 1개 4바퀴(정지 직전 헤어핀 벽 접촉, 측위 오차 1.1 cm)·3개 6바퀴(충돌 없음).
+남은 충돌·멈춤은 gt에서도 같이 나며 측위 오차가 작을 때 일어나서 컨트롤러 쪽 과제로 봅니다.
+노트북은 CPU가 부족해 실행마다 편차가 큽니다. 최종 판단은 실습실 PC에서 합니다.
+
+### 실습실 PC에서 pf / gt 비교
+
+```bash
+cd ~/forza_ws
+localization/run_race_eval.sh ~/eval pf "1 3 5" "2026 7 42" 180   # 실제 주행 설정
+localization/run_race_eval.sh ~/eval gt "1 3 5" "2026 7 42" 180   # 비교용 (GT)
+```
+
+코어가 적은 노트북에서는 `LAPTOP=1`을 앞에 붙입니다(노드별 코어 고정, RViz 끔). `REC=1`을 붙이면 측위 오차도 함께 기록합니다.
 
 ## 다른 실행 모드
 
