@@ -113,6 +113,9 @@ RViz에서 **Add → By topic**으로 `/mppi_controller/reference`(따라가는 
 - 장애물 회피 경로는 장애물과 0.7 m 이상 떨어지는 쪽을 선호합니다(`avoid_soft_clearance`). 벽은 0.5 m입니다(`wall_soft_clearance`). 벽까지 0.7 m로 하면 장애물이 없는 구간에서도 레이스라인을 벗어나 느려집니다. 붙어서 지나가면 좁은 곳 감속이 걸려 오히려 느려집니다.
 - 랩타임 측정 주의: 기록 시각이 가끔 약 1초 건너뛰어(시스템 시계), 그 랩이 약 1초 길게 기록됩니다. "(보정)" 값은 이 건너뜀을 뺀 값입니다.
 - 드물게(약 90회 중 1번) 일부만 보이는 장애물에서 막히는 쪽을 골라 벽에 닿는 경우가 있습니다.
+- 빠른 주행 옵션(기본값 꺼짐): MPPI 속도 제한을 함께 완화하는 조합입니다. 장애물 없는 랩은 8.3~9.2초까지 빨라지지만, 장애물 9개에서는 충돌이 늘어 쓰지 않습니다.
+  - ALL2: `steer_cap_off`, `lat_penalty_ratio` 1.5, `protection_gain` 0, `speed_preview` 0.2, `samples` 1024, `steer_noise` 0.04, `seed_speed_gain` 4, `open_end`. 중앙값 약 9.2초, seed 40개 중 충돌 3번
+  - ALL3: ALL2에서 `steer_cap_off`를 뺀 조합. 중앙값 약 9.95초, seed 40개 중 충돌 4번
 - 알려진 문제: 장애물과 대각선 벽 사이 좁은 틈(s≈15 m)에서 드물게 벽에 닿습니다(검증한 seed 39개 중 1번). 첫 랩에서 멈추는 경우가 있습니다.
 - 멈춤 대부분은 s≈24 m 헤어핀에서 납니다. 바깥으로만 지나갈 수 있는 장애물이 보이는 거리 2~3 m 안에 있을 때입니다(seed 301~320에서 20개 중 6개, 다른 seed 20개에서는 1개).
 - 실험 파라미터(기본값 꺼짐): `anchor_tolerance`/`anchor_obstacle_range`(장애물이 없을 때 직전 경로에서 시작), `hold_on_last_plan`(경로가 잘리면 마지막 경로를 따라 제동), `avoid_max_curvature`, `tight_curve_speed`, `command_delay`, `seed_speed_gain`·`open_end`·`steer_noise`(MPPI 보수성 완화, 함께 켜면 약 0.5초 빠르지만 seed 40개 중 충돌 1), `astar_fallback`(지도 기반 비상 탐색), `detour_lateral_acc`, `clearance_speed_obstacle_range`.

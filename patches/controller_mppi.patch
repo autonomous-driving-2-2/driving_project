@@ -184,10 +184,10 @@ index 0000000..7bbd226
 +}  // namespace tracking
 diff --git a/controller_cpp/include/mppi_tracker.hpp b/controller_cpp/include/mppi_tracker.hpp
 new file mode 100644
-index 0000000..dfcd6b7
+index 0000000..552f0a8
 --- /dev/null
 +++ b/controller_cpp/include/mppi_tracker.hpp
-@@ -0,0 +1,693 @@
+@@ -0,0 +1,703 @@
 +#pragma once
 +#include <algorithm>
 +#include <array>
@@ -223,7 +223,8 @@ index 0000000..dfcd6b7
 +  double seed_speed_gain{2.0};
 +  double seed_blend{0.2};
 +  double lat_penalty_ratio{1.0};
-+  double speed_preview{0.0};   // accel cap uses the profile speed this many seconds ahead (0 = off) // lateral-acceleration penalty starts at this x lateral_acceleration
++  double speed_preview{0.0};
++  double clearance_per_speed{0.0}; // extra rollout clearance per m/s [s]   // accel cap uses the profile speed this many seconds ahead (0 = off) // lateral-acceleration penalty starts at this x lateral_acceleration
 +  double ext_hold{0.3}, ext_blend{1.0}; int ext_candidates{5}; // external proposal
 +  double protection_tolerance{0.15}, protection_gain{2.5}; // speed cap vs distance from the reference      // share of the tracking proposal in the warm start // proportional speed gain of the tracking proposal [1/s]
 +  double acceleration_weight{0.1}; // MPPI cost per (m/s^2)^2 of commanded acceleration // accelerating: cap the reached speed, not the servo target // steer speed cap from the single-track steady turn
@@ -446,7 +447,7 @@ index 0000000..dfcd6b7
 +        const State next=step(state,controls[k][t]);
 +        state_clearance=distance(next,obstacles);
 +        if (t<12) min_clear[k]=std::min(min_clear[k],state_clearance);
-+        safe[k]=safe[k] && state_clearance+1e-6>=required_clearance;
++        safe[k]=safe[k] && state_clearance+1e-6>=required_clearance+speed_margin(initial_clearance,next.speed);
 +        total+=stage_cost(next,path,obstacles);
 +        // Clearance is a soft preference outside the hard envelope. Without
 +        // progress reward it can make standing still cheaper than a safe turn.
@@ -578,6 +579,15 @@ index 0000000..dfcd6b7
 +      if (ok) return true;
 +    }
 +    return false;
++  }
++  // Extra clearance that grows with speed: the prediction error of an
++  // aggressive manoeuvre grows with speed (three ALL2 wall hits at the same
++  // fast S-bend were "feasible" in prediction). Only added while the car
++  // currently has that much room, so it never blocks every candidate.
++  double speed_margin(double initial_clearance,double v) const {
++    if (p_.clearance_per_speed<=0) return 0.0;
++    const double m=p_.clearance_per_speed*std::max(0.0,v);
++    return std::clamp(initial_clearance-p_.collision_radius,0.0,m);
 +  }
 +  void set_steer_noise(double v) { p_.steer_noise=v; }
 +  // Situation-dependent limits of the same controller (no output switching):
@@ -855,7 +865,7 @@ index 0000000..dfcd6b7
 +      result.prediction.push_back(state);
 +      result.cost+=stage_cost(state,path,obstacles);
 +      state_clearance=distance(state,obstacles);
-+      result.feasible=result.feasible && state_clearance+1e-6>=required_clearance;
++      result.feasible=result.feasible && state_clearance+1e-6>=required_clearance+speed_margin(initial_clearance,state.speed);
 +    }
 +    result.feasible=result.feasible && (initial_clearance>=p_.collision_radius ||
 +                                        distance(state,obstacles)>=p_.collision_radius);
@@ -1428,10 +1438,10 @@ index 0000000..9dc227f
 +}  // namespace tracking
 diff --git a/controller_cpp/launch/mppi_controller_launch.xml b/controller_cpp/launch/mppi_controller_launch.xml
 new file mode 100644
-index 0000000..402af4d
+index 0000000..1ca7240
 --- /dev/null
 +++ b/controller_cpp/launch/mppi_controller_launch.xml
-@@ -0,0 +1,160 @@
+@@ -0,0 +1,162 @@
 +<launch>
 +  <arg name="max_speed" default="8.5"/>
 +  <arg name="map_name" default="berlin"/>
@@ -1475,6 +1485,7 @@ index 0000000..402af4d
 +  <arg name="seed_blend" default="0.2"/>
 +  <arg name="lat_penalty_ratio" default="1.0"/>
 +  <arg name="speed_preview" default="0.0"/>
++  <arg name="clearance_per_speed" default="0.0"/>
 +  <arg name="open_relax" default="false"/>
 +  <arg name="open_range" default="8.0"/>
 +  <arg name="open_lat_ratio" default="1.5"/>
@@ -1561,6 +1572,7 @@ index 0000000..402af4d
 +    <param name="seed_blend" value="$(var seed_blend)"/>
 +    <param name="lat_penalty_ratio" value="$(var lat_penalty_ratio)"/>
 +    <param name="speed_preview" value="$(var speed_preview)"/>
++    <param name="clearance_per_speed" value="$(var clearance_per_speed)"/>
 +    <param name="open_relax" value="$(var open_relax)"/>
 +    <param name="open_range" value="$(var open_range)"/>
 +    <param name="open_lat_ratio" value="$(var open_lat_ratio)"/>
@@ -1606,10 +1618,10 @@ index 0f5db12..ff17a8a 100755
    <depend>nav_msgs</depend>
 diff --git a/controller_cpp/src/mppi_controller_node.cpp b/controller_cpp/src/mppi_controller_node.cpp
 new file mode 100644
-index 0000000..8683177
+index 0000000..f550d33
 --- /dev/null
 +++ b/controller_cpp/src/mppi_controller_node.cpp
-@@ -0,0 +1,718 @@
+@@ -0,0 +1,719 @@
 +#include "mppi_tracker.hpp"
 +#include "raceline_avoider.hpp"
 +#include "hybrid_astar.hpp"
@@ -1706,6 +1718,7 @@ index 0000000..8683177
 +    settings_.seed_blend=declare_parameter("seed_blend",0.2);
 +    settings_.lat_penalty_ratio=declare_parameter("lat_penalty_ratio",1.0);
 +    settings_.speed_preview=declare_parameter("speed_preview",0.0);
++    settings_.clearance_per_speed=declare_parameter("clearance_per_speed",0.0);
 +    open_relax_=declare_parameter("open_relax",false);
 +    open_range_=declare_parameter("open_range",8.0);
 +    open_lat_ratio_=declare_parameter("open_lat_ratio",1.5);
