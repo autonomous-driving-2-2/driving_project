@@ -217,7 +217,11 @@ Berlin, 장애물 9개 요청, seed당 100초, 시뮬레이터 시간 기준이�
 | 거리 계산 `range_method: glt`, `theta_discretization: 360` (`localize.yaml`) | 기존 레이마칭은 갱신당 ~14 ms라 부하가 크면 PF가 갱신을 건너뜀. SynPF가 쓰는 lookup table 방식 | 광선 계산 5배 빠름, 정확도 동일(heading p95 0.62°). 노트북 실주행 무충돌 랩 13 → 30, 충돌 4 → 2 |
 | 속도를 구동 명령으로 계산 (`drive_model_odom`, EKF `odom0`) | `/car_state/odom_GT`는 시뮬레이터 상태를 그대로 내보내는 GT. 평가 때는 오도메트리에 노이즈도 들어감 | 속도 RMSE 0.009 m/s (odom_GT 0.007, odom_GT+노이즈 강함 0.191). 아래 "GT 없는 속도 추정" |
 | 컨트롤러 `odom_topic` 기본값 `/car_state/odom` | 기존 `/car_state/odom_GT`(GT) 사용 제거 | GT 비교 실험 때만 `odom_topic:=/car_state/odom_GT` |
-| 위치 상실 watchdog (`relocalize`, **기본 꺼짐, 시험 중**) | 위치를 한 번 잃으면 PF가 스스로 돌아오지 못함. 장애물은 빔을 짧게만 만들므로, 지도보다 길게 읽히는 빔("벽을 뚫는 빔")이 계속 많으면 위치가 틀린 것 | 녹화 재생: 일부러 틀린 위치를 3번 줘서 3번 모두 회복(위치 RMSE 12 m → 1.2 m), 장애물 5개 정상 주행에서 오작동 0회. 평가 형식 실주행 확인 전이라 꺼 둠 → 아래 "팀원 실행 안내" |
+| PF를 스캔 도착 때 갱신 (`update_trigger`, 기본 `scan`) | 기존에는 EKF 메시지(50 Hz)가 올 때 갱신해, 이동량은 EKF 시각 기준·측정은 최신 스캔 기준이라 최대 ~10 ms 어긋남 | 이동량을 EKF 오도메트리에서 스캔 시각으로 보간. 녹화 재생 위치 RMSE 2.57 → 2.30 cm |
+| 스캔-지도 정합으로 출력 위치 미세 보정 (`refine`, 기본 켬) | 파티클 평균은 파티클 간격·빔 120개 근사 때문에 수 cm 오차. 시뮬레이터 라이다는 평가 때도 노이즈가 없어 지도와 거의 정확히 맞음 | 전체 빔 540개 끝점을 지도 부호 거리장(SDF)의 벽면에 맞추는 Gauss-Newton 6회(갱신당 ~1 ms, 스캔 정합 방식, Cartographer 등의 likelihood-field 정합과 같은 원리). 파티클은 그대로 두고 보정량 15 cm·2° 이하일 때만 사용. 시뮬레이터 레이캐스트가 벽 칸 안쪽에서 멈추는 만큼(−3 cm, 녹화 데이터로 오프라인 보정한 지도·센서 상수)을 반영. 녹화 재생(노이즈 강함): 위치 RMSE 2.83 → **0.78 cm**, 횡방향 1.49 → **0.21 cm**, heading p95 0.55 → **0.28°**. 장애물 5개 합성에서도 0.81 cm. 노트북 실주행: RMSE 약 2.6 → 1~2 cm. PF CPU 한 코어의 25 → 31 % |
+| 위치 상실 watchdog (`relocalize`, **기본 켬**) | 위치를 한 번 잃으면 PF가 스스로 돌아오지 못함. 장애물은 빔을 짧게만 만들므로, 지도보다 길게 읽히는 빔("벽을 뚫는 빔")이 많거나 스캔-지도 정합도(벽 5 cm 안에 끝나는 빔 비율)가 0.35 미만인 갱신이 15번 이어지면 위치가 틀린 것 | 레이스라인 후보 6만 개 중 서로 다른 상위 40개를 전체 스캔 정합으로 다시 채점해, 정합도 0.6 이상이고 현재보다 0.15 이상 좋을 때만 옮김(빔 120개 점수 하나만 믿으면 비슷한 구간으로 잘못 옮겨 다시 잃었음). 녹화 재생(노이즈 강함): 일부러 틀린 위치 3번 모두 **0.5~0.65초**에 복구(이전 방식은 RMSE 1.4 m, 잘못된 재초기화 반복). 장애물 5개 정상 주행 오작동 0회, 노트북 실주행 9회(장애물 1/3/5 × seed 2026·7·42) 재초기화 0회·충돌 0회 |
+| 속도 모델이 위치 순간 이동을 무시 (`drive_model_odom` `jump_speed`) | 재초기화로 PF 위치가 수 m 옮겨지면 속도 모델의 라이다 점검이 이를 이동 속도로 읽어 속도를 최대 6 m/s 잘못 보정했고, 그 때문에 PF가 다시 위치를 잃었음 | 15 m/s·8 rad/s 넘는 위치 변화가 오면 점검 구간을 새로 시작, 보정량도 차가 낼 수 있는 속도 안으로 제한. 납치 재생 EKF 속도 RMSE 1.61 → 0.027 m/s |
+| 오도메트리 튐 대비 (`motion_dispersion_lon_rel` 0.3, `collapse_recover`) | 노트북이 느려지면 시뮬레이터 한 스텝(10 ms)에 시각 도장이 30 ms 넘어가 EKF가 12~20 cm를 더 적분하고, 파티클 가중치가 모두 0이 되어 위치를 잃었음 (레이스 124.8 s) | 파티클 이동 노이즈를 진행 방향으로 속도 비례(30 %) 추가, 가중치 합이 0이면 넓은 범위(30 cm) 스캔-지도 정합으로 즉시 복구. EKF에 15~25 cm 튐 30회를 넣은 재생: RMSE 2.02 → 0.84 cm, 최대 28.4 → 11.0 cm, 재초기화 1 → 0회 (`localization/odom_glitch_relay.py`, `GLITCH=4`) |
 
 **GT 사용 점검 (레이스 실행 경로 전체):**
 - EKF 속도 입력(`ekf_sim.yaml`의 `odom0`)은 `/drive_model/odom`입니다. `/car_state/odom_GT`는 `odom_source:=gt`(비교 실험용)일 때만 씁니다.
@@ -306,6 +310,10 @@ IMU 메시지의 시각만 스텝 시계로 씁니다(값은 쓰지 않음). 1�
 남은 충돌·멈춤은 gt에서도 같이 나며 측위 오차가 작을 때 일어나서 컨트롤러 쪽 과제로 봅니다.
 노트북은 CPU가 부족해 실행마다 편차가 큽니다. 최종 판단은 실습실 PC에서 합니다.
 
+스캔-지도 정합 보정·watchdog 적용 후 (노트북, seed 2026, 180초, `NOISE=high`): 측위 RMSE 0.95~1.69 cm, heading p95 0.20~0.33°, 재초기화 0회.
+무충돌 랩 장애물 1/3/5개 = 7 / 4 / 4. 충돌 1회와 멈춤은 모두 헤어핀(x −3~−1, y −5~1)에서 컨트롤러가 `planner`/`hold` 모드로 멈춘 경우이며,
+그때 측위 오차는 1 cm 이하였습니다.
+
 ### 팀원 실행 안내 · 사양 좋은 PC에서 측위 평가 돌리기
 
 노트북은 CPU가 부족해 랩 기록 편차가 큽니다. 코어가 많은 PC(8코어 이상 권장, GPU는 거의 쓰지 않음)에서
@@ -334,9 +342,9 @@ colcon build --packages-select particle_filter frenet_odom_republisher state_est
 
 ```bash
 cd ~/forza_ws
-# A. 현재 기본 설정 (watchdog 꺼짐)
+# A. watchdog 끔
 PF_ARGS="-p relocalize:=false" localization/run_race_eval.sh ~/eval_wd_off pf "1 3 5" "2026 7 42" 180 | tee ~/eval_wd_off.txt
-# B. watchdog 켬
+# B. watchdog 켬 (현재 기본 설정)
 PF_ARGS="-p relocalize:=true"  localization/run_race_eval.sh ~/eval_wd_on  pf "1 3 5" "2026 7 42" 180 | tee ~/eval_wd_on.txt
 # (선택) C. GT 기준 비교용 — 주행 성능의 상한 참고, 실제 평가에는 쓰지 않음
 localization/run_race_eval.sh ~/eval_gt gt "1 3 5" "2026 7 42" 180 | tee ~/eval_gt.txt
@@ -381,8 +389,8 @@ README.md의 "측위 → 팀원 실행 안내"를 그대로 실행해 줘. 규�
    그 폴더 pf.log의 RELOCALIZED 줄도 같이 보여 줘.
 ```
 
-**판단 기준:** A에서 `reloc`은 항상 0입니다. B에서 `reloc`이 0이고 랩 결과가 A와 비슷하면 watchdog은 평소 주행을 방해하지 않는 것이므로
-기본값을 켭니다. B에서 `reloc`이 1 이상이면 그 실행 폴더(`~/eval_wd_on/pf_obs*_seed*/`)의 `pf.log`에서 `RELOCALIZED` 줄을 함께 보내 주세요.
+**판단 기준:** A에서 `reloc`은 항상 0입니다. B에서 `reloc`이 0이고 랩 결과가 A와 비슷하면 watchdog은 평소 주행을 방해하지 않는 것입니다
+(노트북 9회에서 확인해 기본값을 켰습니다. 사양 좋은 PC에서도 같은지 확인하는 단계입니다). B에서 `reloc`이 1 이상이면 그 실행 폴더(`~/eval_wd_on/pf_obs*_seed*/`)의 `pf.log`에서 `RELOCALIZED` 줄을 함께 보내 주세요.
 
 기타 옵션: 코어가 적은 PC에서는 `LAPTOP=1`을 앞에 붙입니다(노드별 코어 고정, RViz 끔). `REC=1`을 붙이면 측위 오차(GT 대비, 오프라인 채점용)도 함께 기록하고,
 `NOISE=mid` 또는 `NOISE=high`를 붙이면 평가 때처럼 오도메트리·IMU에 노이즈를 넣습니다.
