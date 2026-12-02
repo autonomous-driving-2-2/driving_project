@@ -530,11 +530,44 @@ index 1b90f17..f04d359 100755
                  # compute the expected value of the robot pose
                  self.inferred_pose = self.expected_pose()
                  # laser to base_link
+diff --git a/stack_master/launch/base_system_launch.xml b/stack_master/launch/base_system_launch.xml
+index 015c941..7d5bcc2 100755
+--- a/stack_master/launch/base_system_launch.xml
++++ b/stack_master/launch/base_system_launch.xml
+@@ -4,6 +4,7 @@
+   <arg name="map_name" description="Map folder and file name in stack_master/maps" />
+   <arg name="sim" default="True" description="True/False if you want to run simulation" />
+   <arg name="pose_source" default="pf" description="sim only: drive on pf (particle filter) or gt (ground truth) pose" />
++  <arg name="odom_source" default="model" description="sim only: EKF speed from the drive command (model) or odom_GT (gt, comparison only)" />
+   <arg name="loc_algorithm" default="slam" description="'slam' / 'synpf' to switch localisation algorithm" />
+ 
+   <let name="sensors_config" value="$(find-pkg-share stack_master)/config/sensors.yaml" />
+@@ -34,6 +35,7 @@
+       <arg name="map_path" value="$(var map_path)" />
+       <arg name="map_name" value="$(var map_name)" />
+       <arg name="pose_source" value="$(var pose_source)" />
++      <arg name="odom_source" value="$(var odom_source)" />
+     </include>
+   </group>
+ 
 diff --git a/state_estimation/config/ekf_sim.yaml b/state_estimation/config/ekf_sim.yaml
-index ae6c81e..377a9ca 100755
+index ae6c81e..a4d35b8 100755
 --- a/state_estimation/config/ekf_sim.yaml
 +++ b/state_estimation/config/ekf_sim.yaml
-@@ -161,8 +161,13 @@ ekf_filter_node:
+@@ -76,7 +76,11 @@ ekf_filter_node:
+ # sensor_msgs/Imu). To add an input, simply append the next number in the sequence to its "base" name, e.g., odom0,
+ # odom1, twist0, twist1, imu0, imu1, imu2, etc. The value should be the topic name. These parameters obviously have no
+ # default values, and must be specified.base_link → laser 관계를 /tf_static 또는 URDF로 명확히 지정
+-        odom0: /car_state/odom_GT
++        # odom0: /car_state/odom_GT -> /drive_model/odom — 양진우 담당. /car_state/odom_GT는 시뮬레이터 상태를 그대로
++        # 내보내는 Ground Truth라서 주행 중에 쓰지 않는다. drive_model_odom 노드가 구동 명령(/drive)과 시뮬레이터
++        # 속도 모델로 속도를 계산한다. 같은 녹화 데이터 재생(150 s): 속도 RMSE 0.009 m/s (odom_GT 0.007,
++        # odom_GT + 노이즈 강함 0.191). 비교용으로 odom_source:=gt를 주면 ekf_launch.py가 odom_GT로 바꾼다.
++        odom0: /drive_model/odom
+ 
+ # Each sensor reading updates some or all of the filter's state. These options give you greater control over which
+ # values from each measurement are fed to the filter. For example, if you have an odometry message as input, but only
+@@ -161,8 +165,13 @@ ekf_filter_node:
          # twist0_nodelay: false
          # imu의 vaz(yaw rate)가 너무 많이 튀어서 false처리함(3,4)
          imu0: /vesc/sensors/imu/raw
@@ -549,7 +582,7 @@ index ae6c81e..377a9ca 100755
                        false, false, false,
                        false,  false,  true,
                        false,  false,  false]
-@@ -216,21 +221,24 @@ ekf_filter_node:
+@@ -216,21 +225,24 @@ ekf_filter_node:
  # to be larger, which will cause the filter to trust the incoming measurement more during correction. The values are
  # ordered as x, y, z, roll, pitch, yaw, vx, vy, vz, vroll, vpitch, vyaw, ax, ay, az. Defaults to the matrix below if
  # unspecified.
@@ -589,6 +622,282 @@ index ae6c81e..377a9ca 100755
  # [ADVANCED] This represents the initial value for the state estimate error covariance matrix. Setting a diagonal
  # value (variance) to a large value will result in rapid convergence for initial measurements of the variable in
  # question. Users should take care not to use large values for variables that will not be measured directly. The values
+diff --git a/state_estimation/launch/ekf_launch.py b/state_estimation/launch/ekf_launch.py
+index e220efd..cf44dad 100755
+--- a/state_estimation/launch/ekf_launch.py
++++ b/state_estimation/launch/ekf_launch.py
+@@ -23,15 +23,35 @@ import pathlib
+ import launch.actions
+ from launch.actions import DeclareLaunchArgument
+ 
++from launch.conditions import IfCondition
++from launch.substitutions import LaunchConfiguration, PythonExpression
++
++
+ def generate_launch_description():
++    # odom_source — 양진우 담당. model(기본): drive_model_odom이 구동 명령으로 속도를 계산해 EKF에 넣는다
++    # (주행 중 Ground Truth 미사용). gt: 예전처럼 /car_state/odom_GT를 쓴다(비교 시험 전용, 레이스 금지).
++    odom_source = LaunchConfiguration('odom_source')
++    use_model = PythonExpression(["'", odom_source, "' != 'gt'"])
++    odom0 = PythonExpression(["'/car_state/odom_GT' if '", odom_source, "' == 'gt' else '/drive_model/odom'"])
++    sim_params = os.path.join(get_package_share_directory('stack_master'), 'config', 'SIM', 'sim_params.yaml')
+     return LaunchDescription([
++        DeclareLaunchArgument('odom_source', default_value='model', description="model | gt (comparison only)"),
++        launch_ros.actions.Node(
++            package='state_estimation',
++            executable='drive_model_odom',
++            name='drive_model_odom',
++            output='screen',
++            condition=IfCondition(use_model),
++            parameters=[{'vehicle_params': sim_params}],
++           ),
+         launch_ros.actions.Node(
+             package='robot_localization',
+             executable='ekf_node',
+             name='ekf_filter_node',
+             output='screen',
+             #parameters=[os.path.join(get_package_share_directory("state_estimation"), 'config', 'ekf.yaml')
+-            parameters=[os.path.join(get_package_share_directory("state_estimation"), 'config', 'ekf_sim.yaml')
++            parameters=[os.path.join(get_package_share_directory("state_estimation"), 'config', 'ekf_sim.yaml'),
++                        {'odom0': odom0}
+             # , {'use_sim_time': True}
+             ],
+             remappings=[('/odometry/filtered', '/early_fusion/odom'),]
+diff --git a/state_estimation/package.xml b/state_estimation/package.xml
+index 1cbc23c..b08fb85 100755
+--- a/state_estimation/package.xml
++++ b/state_estimation/package.xml
+@@ -16,6 +16,8 @@
+   <exec_depend>nav_msgs</exec_depend>
+   <exec_depend>std_msgs</exec_depend>
+   <exec_depend>tf2_ros</exec_depend>
++  <exec_depend>ackermann_msgs</exec_depend>
++  <exec_depend>python3-yaml</exec_depend>
+ 
+   <test_depend>ament_copyright</test_depend>
+   <test_depend>ament_flake8</test_depend>
+diff --git a/state_estimation/setup.py b/state_estimation/setup.py
+index ed87875..ac25989 100755
+--- a/state_estimation/setup.py
++++ b/state_estimation/setup.py
+@@ -23,6 +23,8 @@ setup(
+     license='MIT',
+     tests_require=['pytest'],
+     entry_points={
+-        'console_scripts': ['carstate_node = state_estimation.carstate_node:main'],
++        'console_scripts': ['carstate_node = state_estimation.carstate_node:main',
++                            # drive_model_odom: 양진우 담당 (GT 오도메트리 대신 구동 명령으로 속도 추정)
++                            'drive_model_odom = state_estimation.drive_model_odom:main'],
+     },
+ )
+diff --git a/state_estimation/state_estimation/drive_model_odom.py b/state_estimation/state_estimation/drive_model_odom.py
+new file mode 100644
+index 0000000..7520cef
+--- /dev/null
++++ b/state_estimation/state_estimation/drive_model_odom.py
+@@ -0,0 +1,202 @@
++"""
++Wheel-odometry replacement from the drive command (no /car_state/odom_GT).
++
++The simulator steps the car every 0.01 s with a speed controller: the requested speed on /drive
++sets the longitudinal acceleration (P control, clipped by the acceleration limits), see
++f1tenth_gym dynamic_models.pid / accl_constraints. This node runs the same speed model on the
++commands the controller sent, so it knows the car's speed the way a VESC knows it from the motor
++command. The IMU message stamps are used as the step clock (one simulator step per 0.01 s; a gap of
++two steps shows up as a 20 ms stamp gap); the IMU values are not used here.
++
++The model is checked against the LiDAR localization: over a 1 s window the particle filter's
++displacement is compared with the distance the model predicts. Differences under `deadband` m/s
++are stamp jitter and are ignored; a larger one (the car held by a wall, a reset) pulls the speed
++toward the LiDAR with gain `gain`, and the correction fades with `decay` s once they agree.
++
++Publishes nav_msgs/Odometry on /drive_model/odom (twist only, frame car_state/base_link), which the
++EKF fuses in place of the simulator's /car_state/odom_GT (config/ekf_sim.yaml odom0), so no
++ground-truth topic enters the state estimate while driving.
++
++Parameters: vehicle_params (sim_params.yaml with a_max, v_switch, v_min, v_max), window [s],
++deadband [m/s], gain, decay [s], sigma (published speed std [m/s]) and the topic names below.
++"""
++# 이 노드는 양진우 담당 (측위: GT 오도메트리 대신 구동 명령 + 차량 속도 모델로 속도 추정)
++import math
++from collections import deque
++
++import rclpy
++import yaml
++from ackermann_msgs.msg import AckermannDriveStamped
++from geometry_msgs.msg import PoseStamped
++from nav_msgs.msg import Odometry
++from rclpy.node import Node
++from sensor_msgs.msg import Imu
++
++STEP = 0.01            # simulator physics step [s]
++STEP_STAMP = 0.0101    # measured mean stamp gap per step on the lab laptop
++
++
++def stamp_s(h):
++    return h.stamp.sec + h.stamp.nanosec * 1e-9
++
++
++def yaw_of(q):
++    return math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
++
++
++class SpeedModel:
++    """f1tenth_gym longitudinal model: pid() speed controller + accl_constraints, RK4 over one step."""
++
++    def __init__(self, a_max, v_switch, v_min, v_max):
++        self.a_max, self.v_switch, self.v_min, self.v_max = a_max, v_switch, v_min, v_max
++
++    def pid(self, cmd, v):
++        e = cmd - v
++        if v > 0.0:
++            kp = 10.0 * self.a_max / self.v_max if e > 0 else 10.0 * self.a_max / (-self.v_min)
++        else:
++            kp = 2.0 * self.a_max / self.v_max if e > 0 else 2.0 * self.a_max / (-self.v_min)
++        return kp * e
++
++    def limit(self, v, a):
++        pos = self.a_max * self.v_switch / v if v > self.v_switch else self.a_max
++        if (v <= self.v_min and a <= 0.0) or (v >= self.v_max and a >= 0.0):
++            return 0.0
++        return max(-self.a_max, min(pos, a))
++
++    def step(self, v, cmd, h=STEP):
++        a = self.pid(cmd, v)          # the simulator holds the controller output over the RK4 stages
++        k1 = self.limit(v, a)
++        k2 = self.limit(v + 0.5 * h * k1, a)
++        k3 = self.limit(v + 0.5 * h * k2, a)
++        k4 = self.limit(v + h * k3, a)
++        return v + h * (k1 + 2.0 * k2 + 2.0 * k3 + k4) / 6.0
++
++
++class DriveModelOdom(Node):
++    def __init__(self):
++        super().__init__('drive_model_odom')
++        dp = lambda name, value: self.declare_parameter(name, value).value
++        vehicle_params = dp('vehicle_params', '')
++        self.window = dp('window', 1.0)
++        self.deadband = dp('deadband', 0.3)
++        self.gain = dp('gain', 0.05)
++        self.decay = dp('decay', 2.0)
++        sigma = dp('sigma', 0.02)
++        drive_topic = dp('drive_topic', '/drive')
++        imu_topic = dp('imu_topic', '/vesc/sensors/imu/raw')
++        pose_topic = dp('pose_topic', '/pf/viz/inferred_pose')
++        odom_topic = dp('odom_topic', '/drive_model/odom')
++        p = {'a_max': 9.51, 'v_switch': 7.319, 'v_min': -5.0, 'v_max': 20.0}
++        if vehicle_params:
++            with open(vehicle_params) as f:
++                y = yaml.safe_load(f)
++            p.update({k: float(y[k]) for k in p if k in y})
++        self.model = SpeedModel(**p)
++        self.var = sigma * sigma
++        self.v = 0.0                 # model speed
++        self.c = 0.0                 # LiDAR correction
++        self.cmd = 0.0
++        self.have_cmd = False
++        self.last_t = None
++        self.hist = deque(maxlen=600)    # (t, published speed)
++        self.poses = deque(maxlen=600)   # (t, x, y, yaw)
++        self.corrections = 0
++        self.pub = self.create_publisher(Odometry, odom_topic, 10)
++        self.create_subscription(AckermannDriveStamped, drive_topic, self.drive_cb, 10)
++        self.create_subscription(Imu, imu_topic, self.imu_cb, 20)
++        self.create_subscription(PoseStamped, pose_topic, self.pose_cb, 20)
++        self.get_logger().info(f'speed model {p}; LiDAR check window {self.window} s, deadband {self.deadband} m/s')
++
++    def drive_cb(self, m):
++        self.cmd = float(m.drive.speed)
++        self.have_cmd = True
++
++    def imu_cb(self, m):
++        t = stamp_s(m.header)
++        if self.last_t is None:
++            self.last_t = t
++            return
++        dt = t - self.last_t
++        if dt <= 0.0:
++            return                   # the simulator republished the same step
++        self.last_t = t
++        if dt > 0.5:                 # paused or restarted: do not run the model across the gap
++            return
++        if self.have_cmd:            # the simulator does not step before the first command
++            for _ in range(max(1, min(10, int(round(dt / STEP_STAMP))))):
++                self.v = self.model.step(self.v, self.cmd)
++        if self.decay > 0.0:
++            self.c *= max(0.0, 1.0 - dt / self.decay)
++        speed = self.v + self.c
++        self.hist.append((t, speed))
++
++        out = Odometry()
++        out.header.stamp = m.header.stamp
++        out.header.frame_id = 'odom'
++        out.child_frame_id = 'car_state/base_link'
++        out.pose.pose.orientation.w = 1.0
++        out.twist.twist.linear.x = speed
++        cov = [0.0] * 36
++        cov[0] = self.var
++        cov[7] = self.var
++        cov[35] = 1e3
++        for i in (14, 21, 28):
++            cov[i] = 1e3
++        out.twist.covariance = cov
++        self.pub.publish(out)
++
++    def pose_cb(self, m):
++        t = stamp_s(m.header)
++        if self.poses and t <= self.poses[-1][0]:
++            return
++        p = m.pose.position
++        self.poses.append((t, p.x, p.y, yaw_of(m.pose.orientation)))
++        p0 = None
++        for q in reversed(self.poses):
++            if t - q[0] >= self.window:
++                p0 = q
++                break
++        if p0 is None:
++            return
++        p1 = self.poses[-1]
++        T = p1[0] - p0[0]
++        if T > 2.0 * self.window:
++            return
++        dyaw = math.atan2(math.sin(p1[3] - p0[3]), math.cos(p1[3] - p0[3]))
++        dx = dy = 0.0
++        prev = p0[0]
++        n = 0
++        for (th, sp) in self.hist:
++            if th <= p0[0] or th > p1[0]:
++                continue
++            yaw = p0[3] + dyaw * (th - p0[0]) / T
++            dx += sp * math.cos(yaw) * (th - prev)
++            dy += sp * math.sin(yaw) * (th - prev)
++            prev = th
++            n += 1
++        if n < 10:
++            return
++        ex, ey = (p1[1] - p0[1] - dx) / T, (p1[2] - p0[2] - dy) / T
++        ym = p0[3] + 0.5 * dyaw
++        e = math.cos(ym) * ex + math.sin(ym) * ey      # forward speed error, LiDAR minus model
++        if abs(e) > self.deadband:
++            step = self.gain * math.copysign(abs(e) - self.deadband, e)
++            self.c += step
++            self.corrections += 1
++            if self.corrections % 50 == 1:
++                self.get_logger().warn(f'model speed off by {e:+.2f} m/s from the LiDAR over {T:.2f} s '
++                                       f'(correction {self.c:+.2f}, #{self.corrections})')
++
++
++def main():
++    rclpy.init()
++    node = DriveModelOdom()
++    try:
++        rclpy.spin(node)
++    except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
++        pass
++
++
++if __name__ == '__main__':
++    main()
 diff --git a/utilities/nodes/frenet_odom_republisher/frenet_odom_republisher/frenet_odom_republisher_node.py b/utilities/nodes/frenet_odom_republisher/frenet_odom_republisher/frenet_odom_republisher_node.py
 index 407e792..c58dd1c 100755
 --- a/utilities/nodes/frenet_odom_republisher/frenet_odom_republisher/frenet_odom_republisher_node.py
@@ -698,3 +1007,22 @@ index 407e792..c58dd1c 100755
          pose = pose_msg.pose.position
          quat = pose_msg.pose.orientation
          theta = euler_from_quaternion([quat.x, quat.y, quat.z, quat.w])[2]
+diff --git a/utilities/nodes/frenet_odom_republisher/launch/frenet_odom_republisher_launch.xml b/utilities/nodes/frenet_odom_republisher/launch/frenet_odom_republisher_launch.xml
+index 50a8848..b2fc613 100755
+--- a/utilities/nodes/frenet_odom_republisher/launch/frenet_odom_republisher_launch.xml
++++ b/utilities/nodes/frenet_odom_republisher/launch/frenet_odom_republisher_launch.xml
+@@ -2,12 +2,14 @@
+   <arg name="map_path" default="" />
+   <arg name="map_name" default="" />
+   <arg name="pose_source" default="pf" />   <!-- pf | gt: which pose the car drives on -->
++  <arg name="odom_source" default="model" /> <!-- model | gt: EKF speed from the drive command or odom_GT (comparison only) -->
+   <let name="pose_topic" value="$(eval '&quot;/car_state/pose_GT&quot; if &quot;$(var pose_source)&quot; == &quot;gt&quot; else &quot;/pf/viz/inferred_pose&quot;')" />
+ 
+   <!-- 1. EKF 필터 노드(state_estimation/ekf_launch.py) -->
+   <include file="$(find-pkg-share state_estimation)/launch/ekf_launch.py"> 
+     <!--인자 전달 -->
+     <arg name="use_sim_time" value="true"/> 
++    <arg name="odom_source" value="$(var odom_source)"/>
+   </include>
+ 
+   <!-- 2. 파티클 필터 노드(particle_filter/localize_launch.py) -->

@@ -13,6 +13,8 @@
 #             e.g. PF_ARGS="-p relocalize:=true" for the lost-pose watchdog.
 #   NOISE=mid adds odometry/IMU noise for the EKF (noise_relay.py; none|low|mid|high), to rehearse
 #             the evaluation's sensor noise. Test only.
+#   The EKF speed comes from state_estimation drive_model_odom (drive command + speed model), so no
+#   ground-truth topic is used while driving. ODOM_SRC=gt uses /car_state/odom_GT (comparison only).
 #   REC=1     also runs pose_error_recorder.py (localization error vs GT, scored offline only).
 # Lap count follows the evaluation rule: laps completed before the first collision (a
 # collision stops the car for good). Best lap: fastest clean, fully timed lap.
@@ -31,7 +33,7 @@ cleanup() {
   for p in "${pids[@]}"; do kill -KILL -- -$p 2>/dev/null; done
   for name in gym_bridge particle_filter ekf_node frenet_odom_republisher_node global_parameter_node \
               global_trajectory_publisher map_server robot_state_publisher lifecycle_manager \
-              obstacle_spawner scorer speed_scaler mppi_controller_node rviz2; do
+              obstacle_spawner scorer speed_scaler mppi_controller_node rviz2 drive_model_odom; do
     pkill -KILL -x "${name:0:15}" 2>/dev/null
   done
   pkill -KILL -f "$FW/mppi_planner/ros_node.py" 2>/dev/null
@@ -44,11 +46,12 @@ for N in $OBS; do for SEED in $SEEDS; do
   RUN="$OUT/${POSE}_obs${N}_seed${SEED}"; mkdir -p "$RUN"; pids=()
   start() { setsid taskset -c "$1" bash -c "$2" > "$RUN/$3.log" 2>&1 & pids+=($!); }
   echo "== $POSE obs=$N seed=$SEED"
-  start $C_SIM "ros2 launch stack_master base_system_launch.xml map_name:=berlin pose_source:=$POSE" sim
+  start $C_SIM "ros2 launch stack_master base_system_launch.xml map_name:=berlin pose_source:=$POSE odom_source:=${ODOM_SRC:-model}" sim
   sleep 15
   { [ -n "$NOVIZ" ] || { [ -z "$VIZ" ] && [ -n "$LAPTOP" ]; }; } && pkill -x rviz2
   if [ -n "$NOISE" ] && [ "$NOISE" != none ]; then
-    sed -e 's|odom0: /car_state/odom_GT|odom0: /noisy/odom|' -e 's|imu0: /vesc/sensors/imu/raw|imu0: /noisy/imu|' \
+    ODOM0=/drive_model/odom; [ "$ODOM_SRC" = gt ] && ODOM0=/noisy/odom
+    sed -e "s|^\( *odom0:\).*|\1 $ODOM0|" -e 's|imu0: /vesc/sensors/imu/raw|imu0: /noisy/imu|' \
       "$(ros2 pkg prefix --share state_estimation)/config/ekf_sim.yaml" > "$RUN/ekf_noisy.yaml"
     pkill -x ekf_node; sleep 1
     start $C_SIM "python3 $FW/localization/noise_relay.py --level $NOISE --seed $SEED" noise

@@ -8,6 +8,9 @@
 #   PF_ARGS="-p sensor_model:=synpf ..."   particle filter parameter overrides
 #   REP_ARGS="-p forward_predict:=false"   frenet_odom_republisher parameter overrides
 #   EKF_YAML=<file>                        EKF parameters instead of state_estimation/config/ekf_sim.yaml
+#   EKF speed comes from state_estimation drive_model_odom (drive command, needs /drive in the bag,
+#   see record_loc_bag.sh) like in a race run. ODOM_SRC=gt uses /car_state/odom_GT instead (comparison).
+#   MODEL_ARGS="-p deadband:=0.5"          drive_model_odom parameter overrides
 #   EKF velocity vs simulator velocity is always written to velocity.txt (velocity_error.py).
 #   OBST=5 [OBST_SEED=0]                    add 5 unmapped obstacles to the scan (scan_obstacle_relay.py)
 #   KIDNAP="40 80 120" [KIDNAP_SHIFT=6]      wrong /initialpose at those bag times (kidnap_test.py);
@@ -32,13 +35,13 @@ if [ -n "$PF_ARGS" ]; then
   start "ros2 run particle_filter particle_filter --ros-args -r __node:=particle_filter --params-file $(ros2 pkg prefix --share particle_filter)/config/localize.yaml $PF_ARGS" pf
 fi
 EKF_YAML=${EKF_YAML:-"$(ros2 pkg prefix --share state_estimation)/config/ekf_sim.yaml"}
-if [ "$NOISE" != "none" ]; then
-  sed -e 's|odom0: /car_state/odom_GT|odom0: /noisy/odom|' -e 's|imu0: /vesc/sensors/imu/raw|imu0: /noisy/imu|' "$EKF_YAML" > "$OUT/ekf.yaml"
-  start "python3 $HERE/noise_relay.py --level $NOISE --seed $NSEED" noise
-else
-  cp "$EKF_YAML" "$OUT/ekf.yaml"
-fi
+ODOM0=/drive_model/odom
+if [ "$ODOM_SRC" = gt ]; then ODOM0=/car_state/odom_GT; [ "$NOISE" != "none" ] && ODOM0=/noisy/odom; fi
+IMU0=/vesc/sensors/imu/raw; [ "$NOISE" != "none" ] && IMU0=/noisy/imu
+sed -e "s|^\( *odom0:\).*|\1 $ODOM0|" -e "s|^\( *imu0:\).*|\1 $IMU0|" "$EKF_YAML" > "$OUT/ekf.yaml"
+[ "$NOISE" != "none" ] && start "python3 $HERE/noise_relay.py --level $NOISE --seed $NSEED" noise
 start "ros2 run robot_localization ekf_node --ros-args -r __node:=ekf_filter_node --params-file $OUT/ekf.yaml -p use_sim_time:=true -r /odometry/filtered:=/early_fusion/odom" ekf
+[ "$ODOM_SRC" != gt ] && start "ros2 run state_estimation drive_model_odom --ros-args -p vehicle_params:=$RS/stack_master/config/SIM/sim_params.yaml $MODEL_ARGS" model
 start "ros2 run frenet_odom_republisher frenet_odom_republisher_node --ros-args -p use_sim_time:=true -p pose_topic:=/pf/viz/inferred_pose $REP_ARGS" rep
 PLAY_ARGS=""
 if [ -n "$OBST" ] && [ "$OBST" -gt 0 ]; then
