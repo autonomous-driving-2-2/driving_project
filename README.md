@@ -52,8 +52,10 @@ colcon build --packages-select particle_filter frenet_odom_republisher state_est
 
 ```bash
 cd ~/forza_ws/race_stack
-git checkout bfba899 -- particle_filter utilities/nodes/frenet_odom_republisher state_estimation
+git checkout bfba899 -- particle_filter utilities/nodes/frenet_odom_republisher state_estimation stack_master/launch/base_system_launch.xml
+rm -f state_estimation/state_estimation/drive_model_odom.py   # 패치가 새로 만드는 파일
 git apply ../patches/pf_localization.patch
+colcon build --packages-select particle_filter frenet_odom_republisher state_estimation stack_master
 ```
 
 이전 버전의 `controller_mppi.patch`를 이미 적용했다면, 예전 파일을 되돌린 뒤 새 패치를 적용합니다.
@@ -189,14 +191,17 @@ Berlin, 장애물 9개 요청, seed당 100초, 시뮬레이터 시간 기준이�
 
 ## 측위 (양진우)
 
-평가 규칙상 주행 중 Ground Truth(자차 위치 등)를 쓰면 감점이라, 주행 위치를 라이다 기반 파티클 필터(PF)로 바꿨습니다.
-변경은 `patches/pf_localization.patch`(race_stack의 `particle_filter`, `frenet_odom_republisher`, `state_estimation`)와
+평가 규칙상 주행 중 Ground Truth(자차 위치 등)를 쓰면 감점이라, 주행 위치를 라이다 기반 파티클 필터(PF)로 바꾸고
+속도도 GT 오도메트리(`/car_state/odom_GT`) 대신 구동 명령으로 계산합니다. 주행 중 GT 토픽은 하나도 쓰지 않습니다.
+변경은 `patches/pf_localization.patch`(race_stack의 `particle_filter`, `frenet_odom_republisher`, `state_estimation`,
+`stack_master/launch/base_system_launch.xml`)와
 `patches/controller_mppi.patch`의 `odom_topic` 인자입니다.
 
 ```
 /scan ─┐
        ├─ particle_filter ── /pf/viz/inferred_pose (스캔 시각) ─┐
-/early_fusion/odom (EKF: 오도메트리 속도 + IMU yaw rate) ───────┴─ frenet_odom_republisher
+/early_fusion/odom (EKF: 구동 명령 속도 + IMU yaw rate) ─────────┴─ frenet_odom_republisher
+   ↑ /drive_model/odom ← drive_model_odom (/drive 속도 명령 + 시뮬레이터 속도 모델, PF 위치로 점검)
                                                                      └─ /car_state/pose, /car_state/odom (EKF 이동량으로 현재 시각까지 예측, 50 Hz)
                                                                           → MPPI 플래너, C++ MPPI 컨트롤러
 ```
@@ -210,15 +215,44 @@ Berlin, 장애물 9개 요청, seed당 100초, 시뮬레이터 시간 기준이�
 | EKF: IMU 방향(orientation) 대신 yaw rate만 융합 | 평가 때 IMU에 노이즈가 들어가면 heading이 흔들려 벽이 가짜 장애물로 보임 | 노이즈 강함에서 heading p95 3.10 → 0.84°, 가짜 장애물 2.48 → 0.21 % |
 | EKF: vx, vy 프로세스 노이즈 0.025 → 2.0 | EKF 속도가 실제보다 64 ms 늦게 따라가 급제동 때 위치 예측이 앞서 나감 | 지연 6 ms, 노이즈 강건성 유지 |
 | 거리 계산 `range_method: glt`, `theta_discretization: 360` (`localize.yaml`) | 기존 레이마칭은 갱신당 ~14 ms라 부하가 크면 PF가 갱신을 건너뜀. SynPF가 쓰는 lookup table 방식 | 광선 계산 5배 빠름, 정확도 동일(heading p95 0.62°). 노트북 실주행 무충돌 랩 13 → 30, 충돌 4 → 2 |
+| 속도를 구동 명령으로 계산 (`drive_model_odom`, EKF `odom0`) | `/car_state/odom_GT`는 시뮬레이터 상태를 그대로 내보내는 GT. 평가 때는 오도메트리에 노이즈도 들어감 | 속도 RMSE 0.009 m/s (odom_GT 0.007, odom_GT+노이즈 강함 0.191). 아래 "GT 없는 속도 추정" |
 | 컨트롤러 `odom_topic` 기본값 `/car_state/odom` | 기존 `/car_state/odom_GT`(GT) 사용 제거 | GT 비교 실험 때만 `odom_topic:=/car_state/odom_GT` |
 | 위치 상실 watchdog (`relocalize`, **기본 꺼짐, 시험 중**) | 위치를 한 번 잃으면 PF가 스스로 돌아오지 못함. 장애물은 빔을 짧게만 만들므로, 지도보다 길게 읽히는 빔("벽을 뚫는 빔")이 계속 많으면 위치가 틀린 것 | 녹화 재생: 일부러 틀린 위치를 3번 줘서 3번 모두 회복(위치 RMSE 12 m → 1.2 m), 장애물 5개 정상 주행에서 오작동 0회. 평가 형식 실주행 확인 전이라 꺼 둠 → 아래 "팀원 실행 안내" |
 
 **GT 사용 점검 (레이스 실행 경로 전체):**
-- `state_estimation/config/ekf_sim.yaml`의 `odom0: /car_state/odom_GT`: 시뮬레이터의 유일한 오도메트리 토픽(이름만 GT).
-  EKF는 이 토픽의 **속도 vx, vy만** 융합하고(`odom0_config`의 위치·방향 항목은 false) 위치는 읽지 않습니다. 실차의 휠 오도메트리에 해당합니다.
+- EKF 속도 입력(`ekf_sim.yaml`의 `odom0`)은 `/drive_model/odom`입니다. `/car_state/odom_GT`는 `odom_source:=gt`(비교 실험용)일 때만 씁니다.
 - `mppi_planner/ros_node.py`의 `/car_state/pose_GT` 구독은 `--debug`일 때만 켜집니다(기본 실행에서 꺼짐).
-- `pose_source:=gt`, `odom_topic:=/car_state/odom_GT`는 비교 실험용 옵션이며 기본값이 아닙니다.
+- `pose_source:=gt`, `odom_source:=gt`, `odom_topic:=/car_state/odom_GT`는 비교 실험용 옵션이며 기본값이 아닙니다.
 - `race_manager`는 채점기라 GT를 읽습니다(수정 금지 대상).
+
+### GT 없는 속도 추정 (`drive_model_odom`)
+
+시뮬레이터는 0.01초마다 속도 명령(`/drive`)을 P 제어로 따라가며 가속도를 한계(`a_max`, `v_switch`)로 자릅니다
+(`f1tenth_gym`의 `pid`, `accl_constraints`). `state_estimation/drive_model_odom.py`는 컨트롤러가 보낸 명령에 같은 모델을
+돌려 속도를 계산합니다. 실차 VESC가 모터 명령으로 속도를 아는 것과 같은 방식이고, 차량 값은 `stack_master/config/SIM/sim_params.yaml`에서 읽습니다.
+IMU 메시지의 시각만 스텝 시계로 씁니다(값은 쓰지 않음). 1초 동안의 PF 이동 거리와 모델 예측을 비교해 0.3 m/s 넘게
+어긋나면(벽에 걸림 등) 라이다 쪽으로 보정합니다. 명령에는 평가 노이즈가 들어가지 않아 오도메트리 노이즈와 무관합니다.
+
+시도했다가 버린 방법: PF 위치를 미분한 속도(오차 0.4 m/s, 지연 66 ms), 시뮬레이터 IMU 가속도 적분
+(물리 스텝이 빠질 때 값이 누락되는 차분값이라 1 m/s 넘게 표류).
+
+녹화 재생 (Berlin 153초, `replay_loc_bag.sh`, 속도 RMSE / 위치 RMSE / heading p95):
+
+| EKF 속도 입력 | 노이즈 없음 | 노이즈 강함 |
+|---|---|---|
+| `drive_model_odom` (현재) | 0.009 m/s / 2.7 cm / 0.51° | 0.009 m/s / 2.8 cm / 0.55° |
+| `/car_state/odom_GT` (이전) | 0.007 m/s / 2.5 cm / 0.49° | 0.191 m/s / 3.1 cm / 0.53° |
+
+노트북 실주행 (`run_race_eval.sh`, `LAPTOP=1`, seed 2026, 180초, 무충돌 연속 랩 / 충돌):
+
+| 장애물 | `drive_model_odom` | `odom_GT` (`ODOM_SRC=gt`) |
+|---|---|---|
+| 1개 | 10 / 0 (최고 10.603초) | 2 / 1 (최고 10.566초) |
+| 3개 | 1 / 0 (장애물 앞 정지) | 0 / 1 |
+| 5개 | 1 / 0 (장애물 앞 정지) | 2 / 1 |
+
+장애물 3/5개의 정지는 두 설정 모두 같은 곳(x≈-1, y≈-4)에서 컨트롤러가 `hold`로 멈추는 것이며 측위 오차와는 무관합니다.
+시드 1개, 노트북 결과라 편차가 큽니다.
 
 ### 시도했으나 채택하지 않은 것 (기여 기록용, 최종 코드에서는 기본값 꺼짐)
 
@@ -240,7 +274,8 @@ Berlin, 장애물 9개 요청, seed당 100초, 시뮬레이터 시간 기준이�
 | 도구 | 용도 |
 |---|---|
 | `pose_error_recorder.py` | 주행 위치를 GT와 시각 기준으로 비교, 가짜 장애물 비율 계산 |
-| `record_loc_bag.sh` / `replay_loc_bag.sh` | 센서 데이터를 한 번 녹화해 여러 설정에 똑같이 재생 (공정한 A/B 비교) |
+| `record_loc_bag.sh` / `replay_loc_bag.sh` | 센서 데이터와 구동 명령을 한 번 녹화해 여러 설정에 똑같이 재생 (공정한 A/B 비교, `ODOM_SRC=gt`로 이전 방식 비교) |
+| `velocity_error.py` | 재생 때 EKF 속도를 시뮬레이터 속도와 비교 (RMSE, 지연) |
 | `noise_relay.py` | 오도메트리·IMU에 노이즈 주입 (평가 노이즈 대비, 세기 none/low/mid/high) |
 | `scan_obstacle_relay.py` | 재생 스캔에 맵에 없는 장애물 합성 (장애물 1/3/5개 대비) |
 | `run_loc_test.sh` | PF 위치로 기본 PP를 주행시키며 측위 측정 |
@@ -284,12 +319,13 @@ Berlin, 장애물 9개 요청, seed당 100초, 시뮬레이터 시간 기준이�
 
 ```bash
 cd ~/forza_ws
-git fetch origin && git checkout -B '#10_pf_localization' 'origin/#10_pf_localization'   # 원격 브랜치 상태로 맞춤
+git fetch origin && git checkout -B '#11_gt_free_odometry' 'origin/#11_gt_free_odometry'   # 원격 브랜치 상태로 맞춤
 cd race_stack
-git checkout bfba899 -- particle_filter utilities/nodes/frenet_odom_republisher state_estimation   # 예전 측위 패치 되돌리기
+git checkout bfba899 -- particle_filter utilities/nodes/frenet_odom_republisher state_estimation stack_master/launch/base_system_launch.xml   # 예전 측위 패치 되돌리기
+rm -f state_estimation/state_estimation/drive_model_odom.py
 git apply --check ../patches/pf_localization.patch && git apply ../patches/pf_localization.patch
 source /opt/ros/humble/setup.bash && source install/setup.bash
-colcon build --packages-select particle_filter frenet_odom_republisher state_estimation
+colcon build --packages-select particle_filter frenet_odom_republisher state_estimation stack_master
 ```
 
 `git apply --check`에서 오류가 나면 멈추고 알려 주세요(다른 패치가 같은 파일을 바꿨다는 뜻).
@@ -335,7 +371,8 @@ pf_obs1_seed2026               15         10     10.42          0     0
 README.md의 "측위 → 팀원 실행 안내"를 그대로 실행해 줘. 규칙:
 1. 코드와 설정 파일은 고치지 말고, README에 적힌 명령만 실행해.
 2. 1단계 전에 `git -C race_stack status --short`를 보여 줘. particle_filter,
-   utilities/nodes/frenet_odom_republisher, state_estimation 폴더에 내가 만든 수정이 있으면
+   utilities/nodes/frenet_odom_republisher, state_estimation 폴더나
+   stack_master/launch/base_system_launch.xml에 내가 만든 수정이 있으면
    되돌리기 전에 멈추고 물어봐 (git checkout이 그 수정을 지운다).
 3. `git apply --check`나 빌드가 실패하면 멈추고 오류를 보여 줘. 우회하지 마.
 4. 2단계의 A, B, C(가능하면 D) 명령은 한 줄에 약 35분 걸리니 백그라운드로 하나씩 차례로 돌리고,
