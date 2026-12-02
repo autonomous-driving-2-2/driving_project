@@ -184,10 +184,10 @@ index 0000000..7bbd226
 +}  // namespace tracking
 diff --git a/controller_cpp/include/mppi_tracker.hpp b/controller_cpp/include/mppi_tracker.hpp
 new file mode 100644
-index 0000000..c66d267
+index 0000000..f91579a
 --- /dev/null
 +++ b/controller_cpp/include/mppi_tracker.hpp
-@@ -0,0 +1,610 @@
+@@ -0,0 +1,612 @@
 +#pragma once
 +#include <algorithm>
 +#include <array>
@@ -526,6 +526,8 @@ index 0000000..c66d267
 +  // through this model fit best with that delay: 5.5 -> 4.0 cm, 0.059 ->
 +  // 0.039 rad after 0.5 s). Planning from the delayed state keeps the
 +  // prediction aligned with what the car will actually do.
++  void set_steer_noise(double v) { p_.steer_noise=v; }
++  double steer_noise() const { return p_.steer_noise; }
 +  State predict(State state, double steer_cmd, double speed_cmd, double t) const {
 +    while (t > 1e-6) {
 +      const double h=std::min(0.02,t);
@@ -1345,10 +1347,10 @@ index 0000000..9dc227f
 +}  // namespace tracking
 diff --git a/controller_cpp/launch/mppi_controller_launch.xml b/controller_cpp/launch/mppi_controller_launch.xml
 new file mode 100644
-index 0000000..5f554e3
+index 0000000..0f50897
 --- /dev/null
 +++ b/controller_cpp/launch/mppi_controller_launch.xml
-@@ -0,0 +1,126 @@
+@@ -0,0 +1,130 @@
 +<launch>
 +  <arg name="max_speed" default="8.5"/>
 +  <arg name="map_name" default="berlin"/>
@@ -1394,6 +1396,8 @@ index 0000000..5f554e3
 +  <arg name="horizon" default="40"/>
 +  <arg name="steer_noise" default="0.16"/>
 +  <arg name="acceleration_noise" default="2.0"/>
++  <arg name="steer_noise_near" default="-1.0"/>
++  <arg name="noise_near_range" default="3.0"/>
 +  <arg name="avoid_soft_clearance" default="0.70"/>
 +  <arg name="path_weight" default="30.0"/>
 +  <arg name="temperature" default="0.5"/>
@@ -1461,6 +1465,8 @@ index 0000000..5f554e3
 +    <param name="open_end" value="$(var open_end)"/>
 +    <param name="steer_noise" value="$(var steer_noise)"/>
 +    <param name="acceleration_noise" value="$(var acceleration_noise)"/>
++    <param name="steer_noise_near" value="$(var steer_noise_near)"/>
++    <param name="noise_near_range" value="$(var noise_near_range)"/>
 +    <param name="acceleration_weight" value="$(var acceleration_weight)"/>
 +    <param name="detour_lateral_acc" value="$(var detour_lateral_acc)"/>
 +    <param name="clearance_speed_obstacle_range" value="$(var clearance_speed_obstacle_range)"/>
@@ -1489,10 +1495,10 @@ index 0f5db12..ff17a8a 100755
    <depend>nav_msgs</depend>
 diff --git a/controller_cpp/src/mppi_controller_node.cpp b/controller_cpp/src/mppi_controller_node.cpp
 new file mode 100644
-index 0000000..e10c1c5
+index 0000000..1a42ee2
 --- /dev/null
 +++ b/controller_cpp/src/mppi_controller_node.cpp
-@@ -0,0 +1,633 @@
+@@ -0,0 +1,644 @@
 +#include "mppi_tracker.hpp"
 +#include "raceline_avoider.hpp"
 +#include "hybrid_astar.hpp"
@@ -1589,6 +1595,8 @@ index 0000000..e10c1c5
 +    settings_.open_end=declare_parameter("open_end",false);
 +    settings_.steer_noise=declare_parameter("steer_noise",settings_.steer_noise);
 +    settings_.acceleration_noise=declare_parameter("acceleration_noise",settings_.acceleration_noise);
++    steer_noise_near_=declare_parameter("steer_noise_near",-1.0);
++    noise_near_range_=declare_parameter("noise_near_range",3.0);
 +    settings_.acceleration_weight=declare_parameter("acceleration_weight",0.1);
 +    avoider_settings_.clearance_speed_obstacle_range=declare_parameter("clearance_speed_obstacle_range",0.0);
 +    avoider_settings_.contingency=declare_parameter("contingency",false);
@@ -1921,6 +1929,14 @@ index 0000000..e10c1c5
 +      }
 +    }
 +    if (use_raceline_ && avoider_->ready() && !raceline_mode && speed_>0.05) dump_event("fallback",state,path_);
++    // Narrow sampling (fast) in the open, wide sampling (more evasive
++    // candidates) when an obstacle point is close.
++    if (steer_noise_near_>0) {
++      bool near=false;
++      for (const auto& o:obstacles_)
++        if (std::hypot(o.x-state.x,o.y-state.y)<noise_near_range_) { near=true; break; }
++      tracker_->set_steer_noise(near ? steer_noise_near_ : settings_.steer_noise);
++    }
 +    tracking::Result result;
 +    bool held_on_plan=false;
 +    if ((hold || stub) && hold_on_last_plan_ && last_plan_.size()>=5 &&
@@ -2075,6 +2091,7 @@ index 0000000..e10c1c5
 +  double emergency_braking_{9.0};
 +  double anchor_obstacle_range_{6.0};
 +  double command_delay_{0.0}, last_speed_cmd_{0.0};
++  double steer_noise_near_{-1.0}, noise_near_range_{3.0};
 +  bool hold_on_last_plan_{false};
 +  std::vector<tracking::Waypoint> last_plan_;
 +  Clock::time_point last_plan_time_{};
