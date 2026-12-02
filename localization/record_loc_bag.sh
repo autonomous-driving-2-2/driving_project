@@ -22,7 +22,7 @@ if [ "$N" -gt 0 ]; then
 fi
 start 4-5 "ros2 run state_machine state_machine --ros-args -r __node:=state_machine --params-file \$(ros2 pkg prefix --share stack_master)/config/state_machine_params.yaml -p mode:=timetrials" sm
 sleep 4
-start 6-7 "ros2 bag record -o '$BAG' /scan /car_state/odom_GT /vesc/sensors/imu/raw /car_state/pose_GT /global_waypoints" bag
+start 6-7 "ros2 bag record -o '$BAG' /scan /car_state/odom_GT /vesc/sensors/imu/raw /car_state/pose_GT /global_waypoints /drive" bag
 sleep 2
 start 4-5 "ros2 launch controller_cpp controller_launch.xml mode:=PP racecar_version:=NUC2 LU_table:=SIM_linear" ctrl
 sleep "$DUR"

@@ -8,6 +8,7 @@
 #   PF_ARGS="-p sensor_model:=synpf ..."   particle filter parameter overrides
 #   REP_ARGS="-p forward_predict:=false"   frenet_odom_republisher parameter overrides
 #   EKF_YAML=<file>                        EKF parameters instead of state_estimation/config/ekf_sim.yaml
+#   EKF velocity vs simulator velocity is always written to velocity.txt (velocity_error.py).
 #   OBST=5 [OBST_SEED=0]                    add 5 unmapped obstacles to the scan (scan_obstacle_relay.py)
 #   KIDNAP="40 80 120" [KIDNAP_SHIFT=6]      wrong /initialpose at those bag times (kidnap_test.py);
 #                                           /pf/see_through is logged to health.csv. The watchdog is
@@ -47,6 +48,7 @@ fi
 sleep 10
 DUR=$(ros2 bag info "$BAG" | awk '/Duration/{gsub("s","",$2); print int($2)+1}')
 start "python3 $HERE/pose_error_recorder.py --out '$OUT/pose_error.csv' --duration $((DUR+8))" rec
+start "python3 $HERE/velocity_error.py --out '$OUT/velocity.txt' --duration $((DUR+8))" vel
 start "python3 $HERE/kidnap_test.py --out '$OUT/health.csv' --shift ${KIDNAP_SHIFT:-6} --at $KIDNAP" kid
 sleep 2
 ros2 bag play "$BAG" --clock $PLAY_ARGS > "$OUT/play.log" 2>&1
