@@ -184,10 +184,10 @@ index 0000000..7bbd226
 +}  // namespace tracking
 diff --git a/controller_cpp/include/mppi_tracker.hpp b/controller_cpp/include/mppi_tracker.hpp
 new file mode 100644
-index 0000000..fbac95c
+index 0000000..dfcd6b7
 --- /dev/null
 +++ b/controller_cpp/include/mppi_tracker.hpp
-@@ -0,0 +1,637 @@
+@@ -0,0 +1,693 @@
 +#pragma once
 +#include <algorithm>
 +#include <array>
@@ -220,7 +220,12 @@ index 0000000..fbac95c
 +  bool steer_cap_off{false};
 +  bool servo_lead{false};
 +  bool open_end{false};        // full plans: no stop at the window end in the MPPI cost
-+  double seed_speed_gain{2.0}; // proportional speed gain of the tracking proposal [1/s]
++  double seed_speed_gain{2.0};
++  double seed_blend{0.2};
++  double lat_penalty_ratio{1.0};
++  double speed_preview{0.0};   // accel cap uses the profile speed this many seconds ahead (0 = off) // lateral-acceleration penalty starts at this x lateral_acceleration
++  double ext_hold{0.3}, ext_blend{1.0}; int ext_candidates{5}; // external proposal
++  double protection_tolerance{0.15}, protection_gain{2.5}; // speed cap vs distance from the reference      // share of the tracking proposal in the warm start // proportional speed gain of the tracking proposal [1/s]
 +  double acceleration_weight{0.1}; // MPPI cost per (m/s^2)^2 of commanded acceleration // accelerating: cap the reached speed, not the servo target // steer speed cap from the single-track steady turn
 +  double raceline_curvature_window{0.8};
 +  bool rect_footprint{false};
@@ -251,6 +256,16 @@ index 0000000..fbac95c
 +  void reset() {
 +    std::fill(nominal_.begin(), nominal_.end(), Control{});
 +    initialized_ = false;
++  }
++  // Profile speed `dist` metres ahead of the reference point (for the
++  // acceleration cap: MAP-style controllers command the speed a little
++  // ahead and so open the throttle earlier on corner exits).
++  double speed_ahead(const std::vector<Waypoint>& path,double remaining_now,double dist) const {
++    if (active_path_!=&path || remaining_cache_.size()!=path.size()) return -1.0;
++    const double target=remaining_now-dist;
++    for (size_t i=0;i+1<path.size();++i)
++      if (remaining_cache_[i+1]<=target) return path[i+1].speed;
++    return path.back().speed;
 +  }
 +  Reference reference(const State& state, const std::vector<Waypoint>& path) const {
 +    double best = std::numeric_limits<double>::infinity();
@@ -349,9 +364,16 @@ index 0000000..fbac95c
 +    State seed_state=initial;
 +    for (int t=0;t<p_.horizon;++t) {
 +      Control seed=tracking_seed(seed_state,path,0.35,p_.max_speed);
++      // External proposal (race_stack MAP/PP command) for the first steps:
++      // only a starting point and a few candidates; MPPI still picks and
++      // checks every rollout (single output, no switching).
++      const bool use_ext=ext_valid_ && t*p_.dt<p_.ext_hold;
++      if (use_ext) seed=ext_control(seed_state);
 +      const Control old=nominal_[std::min(t+1,p_.horizon-1)];
-+      nominal_[t]=initialized_ ? Control{0.8*old.acceleration+0.2*seed.acceleration,
-+                                         0.8*old.steer+0.2*seed.steer} : seed;
++      const double wb=std::clamp(p_.seed_blend,0.0,1.0);
++      const double wbx=use_ext ? std::clamp(p_.ext_blend,0.0,1.0) : wb;
++      nominal_[t]=initialized_ ? Control{(1.0-wbx)*old.acceleration+wbx*seed.acceleration,
++                                         (1.0-wbx)*old.steer+wbx*seed.steer} : seed;
 +      nominal_[t]=limit_control(seed_state,nominal_[t],path,distance(seed_state,obstacles));
 +      seed_state=step(seed_state,nominal_[t]);
 +    }
@@ -395,6 +417,12 @@ index 0000000..fbac95c
 +          const double acceleration=std::array<double,3>{-p_.braking,0.0,0.7}[(k-1)/5];
 +          const double steering=std::array<double,5>{-p_.max_steer,-0.2,0.0,0.2,p_.max_steer}[(k-1)%5];
 +          controls[k][t]={acceleration,steering};
++        }
++        if (ext_valid_ && k>=75 && k<75+p_.ext_candidates) {
++          // ext command held for ext_hold (scaled 0.9..1.1), then fast tracking
++          const double sc=0.9+0.2*(k-75)/std::max(1,p_.ext_candidates-1);
++          controls[k][t]= t*p_.dt<p_.ext_hold ? ext_control(state,sc)
++                                              : tracking_seed(state,path,0.6,p_.max_speed);
 +        }
 +        if (k>=16 && k<=30)
 +          controls[k][t]=tracking_seed(state,path,
@@ -552,6 +580,20 @@ index 0000000..fbac95c
 +    return false;
 +  }
 +  void set_steer_noise(double v) { p_.steer_noise=v; }
++  // Situation-dependent limits of the same controller (no output switching):
++  // relaxed in the open, the conservative values near obstacles.
++  void set_limits(bool cap_off,double lat_ratio,double prot_gain,double preview) {
++    p_.steer_cap_off=cap_off; p_.lat_penalty_ratio=lat_ratio; p_.protection_gain=prot_gain; p_.speed_preview=preview;
++  }
++  void set_external(bool valid,double steer,double speed) { ext_valid_=valid; ext_steer_=steer; ext_speed_=speed; }
++  Control ext_control(const State& st,double scale=1.0) const {
++    const double target=std::max(0.0,ext_speed_*scale);
++    // Average acceleration over one control step that the simulator's
++    // proportional speed servo produces for this speed command.
++    return {std::clamp((target-st.speed)*servo_gain(st.speed,target>=st.speed),
++                       -p_.braking,acceleration_limit(st,ext_steer_)),
++            std::clamp(ext_steer_,-p_.max_steer,p_.max_steer)};
++  }
 +  double steer_noise() const { return p_.steer_noise; }
 +  State predict(State state, double steer_cmd, double speed_cmd, double t) const {
 +    while (t > 1e-6) {
@@ -582,14 +624,22 @@ index 0000000..fbac95c
 +    const auto ref=reference(state,path);
 +    const double e=std::hypot(state.x-ref.x,state.y-ref.y);
 +    const double heading=std::abs(wrap(state.yaw-ref.heading));
-+    const double protection=1.0/(1.0+2.5*std::max(0.0,e-.15)+1.5*std::max(0.0,heading-.35));
++    // Speed cap shrinks when the state is off the reference. At 0.15 m it
++    // bound along nearly every predicted trajectory (MPPI cuts corners a
++    // little), holding the car ~15% below the profile on the whole lap.
++    const double protection=1.0/(1.0+p_.protection_gain*std::max(0.0,e-p_.protection_tolerance)+1.5*std::max(0.0,heading-.35));
 +    const double next_steer=state.steer+std::clamp(u.steer-state.steer,-p_.steer_rate*p_.dt,p_.steer_rate*p_.dt);
 +    const double angle=std::max(std::abs(state.steer),std::abs(next_steer));
 +    const double v_steer=steer_speed_cap(state.speed,angle);
 +    const double obstacle_cap=p_.clearance_speed_gain>0 ?
 +      0.8+p_.clearance_speed_gain*std::max(0.0,near-p_.collision_radius) : p_.max_speed;
++    double ref_speed=std::max(0.0,ref.speed);
++    if (p_.speed_preview>0) {
++      const double ahead=speed_ahead(path,ref.remaining,p_.speed_preview*std::max(1.0,state.speed));
++      if (ahead>ref_speed) ref_speed=ahead;
++    }
 +    const double cap=std::min({precision_ ? p_.precision_speed : p_.max_speed,
-+                               std::max(0.0,ref.speed)*protection,v_steer,obstacle_cap});
++                               ref_speed*protection,v_steer,obstacle_cap});
 +    const double gain=servo_gain(state.speed,cap>=state.speed);
 +    // Accelerating: bound the speed reached after this step (v + a*dt <= cap)
 +    // instead of the servo target (command <= cap). The simulator's speed
@@ -781,7 +831,11 @@ index 0000000..fbac95c
 +    return p_.path_weight*(std::pow(state.x-ref.x,2)+std::pow(state.y-ref.y,2))
 +           +p_.heading_weight*std::pow(wrap(state.yaw-ref.heading),2)
 +           +p_.speed_weight*std::pow(state.speed-speed,2)
-+           +10.0*std::pow(std::max(0.0,lateral-p_.lateral_acceleration),2)
++           // Penalty above lat_penalty_ratio x the planning limit: the profile
++           // already runs at the limit, so with ratio 1 every tracking
++           // transient was penalised and MPPI chose slower rollouts (fast
++           // candidate scored 1000-2400 here vs ~10 for the chosen one).
++           +10.0*std::pow(std::max(0.0,lateral-p_.lat_penalty_ratio*p_.lateral_acceleration),2)
 +           +50.0*std::pow(std::max(0.0,p_.clearance-near),2)
 +           +(near<p_.collision_radius ? 10000.0 : 0.0);
 +  }
@@ -816,6 +870,8 @@ index 0000000..fbac95c
 +  Settings p_;
 +  const std::vector<Waypoint>* active_path_{nullptr};
 +  bool end_brake_{true};
++  bool ext_valid_{false};
++  double ext_steer_{0.0}, ext_speed_{0.0};
 +  std::vector<double> remaining_cache_;
 +  std::shared_ptr<const ClearanceGrid> map_;
 +  std::vector<Control> nominal_;
@@ -1372,10 +1428,10 @@ index 0000000..9dc227f
 +}  // namespace tracking
 diff --git a/controller_cpp/launch/mppi_controller_launch.xml b/controller_cpp/launch/mppi_controller_launch.xml
 new file mode 100644
-index 0000000..d105b9f
+index 0000000..402af4d
 --- /dev/null
 +++ b/controller_cpp/launch/mppi_controller_launch.xml
-@@ -0,0 +1,136 @@
+@@ -0,0 +1,160 @@
 +<launch>
 +  <arg name="max_speed" default="8.5"/>
 +  <arg name="map_name" default="berlin"/>
@@ -1416,6 +1472,15 @@ index 0000000..d105b9f
 +  <arg name="astar_trigger" default="6.0"/>
 +  <arg name="astar_speed" default="1.5"/>
 +  <arg name="seed_speed_gain" default="2.0"/>
++  <arg name="seed_blend" default="0.2"/>
++  <arg name="lat_penalty_ratio" default="1.0"/>
++  <arg name="speed_preview" default="0.0"/>
++  <arg name="open_relax" default="false"/>
++  <arg name="open_range" default="8.0"/>
++  <arg name="open_lat_ratio" default="1.5"/>
++  <arg name="open_preview" default="0.2"/>
++  <arg name="protection_tolerance" default="0.15"/>
++  <arg name="protection_gain" default="2.5"/>
 +  <arg name="open_end" default="false"/>
 +  <arg name="samples" default="256"/>
 +  <arg name="horizon" default="40"/>
@@ -1423,6 +1488,9 @@ index 0000000..d105b9f
 +  <arg name="acceleration_noise" default="2.0"/>
 +  <arg name="steer_noise_near" default="-1.0"/>
 +  <arg name="external_tracker" default="false"/>
++  <arg name="external_seed" default="false"/>
++  <arg name="ext_hold" default="0.3"/>
++  <arg name="ext_blend" default="1.0"/>
 +  <arg name="external_t_cmd" default="0.3"/>
 +  <arg name="external_t_tail" default="1.5"/>
 +  <arg name="noise_near_range" default="3.0"/>
@@ -1490,11 +1558,23 @@ index 0000000..d105b9f
 +    <param name="astar_trigger" value="$(var astar_trigger)"/>
 +    <param name="astar_speed" value="$(var astar_speed)"/>
 +    <param name="seed_speed_gain" value="$(var seed_speed_gain)"/>
++    <param name="seed_blend" value="$(var seed_blend)"/>
++    <param name="lat_penalty_ratio" value="$(var lat_penalty_ratio)"/>
++    <param name="speed_preview" value="$(var speed_preview)"/>
++    <param name="open_relax" value="$(var open_relax)"/>
++    <param name="open_range" value="$(var open_range)"/>
++    <param name="open_lat_ratio" value="$(var open_lat_ratio)"/>
++    <param name="open_preview" value="$(var open_preview)"/>
++    <param name="protection_tolerance" value="$(var protection_tolerance)"/>
++    <param name="protection_gain" value="$(var protection_gain)"/>
 +    <param name="open_end" value="$(var open_end)"/>
 +    <param name="steer_noise" value="$(var steer_noise)"/>
 +    <param name="acceleration_noise" value="$(var acceleration_noise)"/>
 +    <param name="steer_noise_near" value="$(var steer_noise_near)"/>
 +    <param name="external_tracker" value="$(var external_tracker)"/>
++    <param name="external_seed" value="$(var external_seed)"/>
++    <param name="ext_hold" value="$(var ext_hold)"/>
++    <param name="ext_blend" value="$(var ext_blend)"/>
 +    <param name="external_t_cmd" value="$(var external_t_cmd)"/>
 +    <param name="external_t_tail" value="$(var external_t_tail)"/>
 +    <param name="noise_near_range" value="$(var noise_near_range)"/>
@@ -1526,10 +1606,10 @@ index 0f5db12..ff17a8a 100755
    <depend>nav_msgs</depend>
 diff --git a/controller_cpp/src/mppi_controller_node.cpp b/controller_cpp/src/mppi_controller_node.cpp
 new file mode 100644
-index 0000000..fb757d1
+index 0000000..8683177
 --- /dev/null
 +++ b/controller_cpp/src/mppi_controller_node.cpp
-@@ -0,0 +1,692 @@
+@@ -0,0 +1,718 @@
 +#include "mppi_tracker.hpp"
 +#include "raceline_avoider.hpp"
 +#include "hybrid_astar.hpp"
@@ -1623,6 +1703,15 @@ index 0000000..fb757d1
 +    settings_.steer_cap_off=declare_parameter("steer_cap_off",false);
 +    settings_.servo_lead=declare_parameter("servo_lead",false);
 +    settings_.seed_speed_gain=declare_parameter("seed_speed_gain",2.0);
++    settings_.seed_blend=declare_parameter("seed_blend",0.2);
++    settings_.lat_penalty_ratio=declare_parameter("lat_penalty_ratio",1.0);
++    settings_.speed_preview=declare_parameter("speed_preview",0.0);
++    open_relax_=declare_parameter("open_relax",false);
++    open_range_=declare_parameter("open_range",8.0);
++    open_lat_ratio_=declare_parameter("open_lat_ratio",1.5);
++    open_preview_=declare_parameter("open_preview",0.2);
++    settings_.protection_tolerance=declare_parameter("protection_tolerance",0.15);
++    settings_.protection_gain=declare_parameter("protection_gain",2.5);
 +    settings_.open_end=declare_parameter("open_end",false);
 +    settings_.steer_noise=declare_parameter("steer_noise",settings_.steer_noise);
 +    settings_.acceleration_noise=declare_parameter("acceleration_noise",settings_.acceleration_noise);
@@ -1667,6 +1756,8 @@ index 0000000..fb757d1
 +        settings_.collision_radius<0.12 || !positive(settings_.collision_radius) || !positive(settings_.clearance) ||
 +        settings_.clearance<settings_.collision_radius || !positive(settings_.steer_rate))
 +      throw std::invalid_argument("Invalid MPPI controller parameters");
++    settings_.ext_hold=declare_parameter("ext_hold",0.3);
++    settings_.ext_blend=declare_parameter("ext_blend",1.0);
 +    tracker_=std::make_unique<tracking::MppiTracker>(settings_);
 +    // Emergency re-solve with the car's real braking (sim a_max 9.51 m/s^2):
 +    // the planning tracker assumes 6 m/s^2 and declared "no safe sample" in
@@ -1683,9 +1774,11 @@ index 0000000..fb757d1
 +    prediction_=create_publisher<visualization_msgs::msg::Marker>("/mppi_controller/prediction",10);
 +    reference_pub_=create_publisher<visualization_msgs::msg::Marker>("/mppi_controller/reference",10);
 +    external_tracker_=declare_parameter("external_tracker",false);
++    external_seed_=declare_parameter("external_seed",false);
++
 +    external_t_cmd_=declare_parameter("external_t_cmd",0.3);
 +    external_t_tail_=declare_parameter("external_t_tail",1.5);
-+    if (external_tracker_) {
++    if (external_tracker_ || external_seed_) {
 +      external_path_pub_=create_publisher<f110_msgs::msg::WpntArray>("/mppi_ctrl/local_waypoints",10);
 +      external_drive_sub_=create_subscription<ackermann_msgs::msg::AckermannDriveStamped>("/pp/drive",10,
 +        [this](ackermann_msgs::msg::AckermannDriveStamped::SharedPtr m){
@@ -1977,7 +2070,18 @@ index 0000000..fb757d1
 +        if (std::hypot(o.x-state.x,o.y-state.y)<noise_near_range_) { near=true; break; }
 +      tracker_->set_steer_noise(near ? steer_noise_near_ : settings_.steer_noise);
 +    }
-+    if (external_tracker_ && raceline_mode) publish_external_path(plan.path,!plan.full);
++    if ((external_tracker_ || external_seed_) && raceline_mode) publish_external_path(plan.path,!plan.full);
++    if (external_seed_)
++      tracker_->set_external(raceline_mode && ext_time_!=Clock::time_point{} &&
++        std::chrono::duration<double>(start-ext_time_).count()<0.15 && std::isfinite(ext_speed_) && std::isfinite(ext_steer_),
++        ext_steer_,std::max(0.0,ext_speed_));
++    if (open_relax_) {
++      bool near=false;
++      for (const auto& o:obstacles_)
++        if (std::hypot(o.x-state.x,o.y-state.y)<open_range_) { near=true; break; }
++      if (near) tracker_->set_limits(settings_.steer_cap_off,settings_.lat_penalty_ratio,settings_.protection_gain,settings_.speed_preview);
++      else tracker_->set_limits(true,open_lat_ratio_,0.0,open_preview_);
++    }
 +    tracking::Result result;
 +    bool held_on_plan=false;
 +    if ((hold || stub) && hold_on_last_plan_ && last_plan_.size()>=5 &&
@@ -2140,7 +2244,7 @@ index 0000000..fb757d1
 +  double emergency_braking_{9.0};
 +  double anchor_obstacle_range_{6.0};
 +  double command_delay_{0.0}, last_speed_cmd_{0.0};
-+  bool external_tracker_{false};
++  bool external_tracker_{false}, external_seed_{false};
 +  double external_t_cmd_{0.3}, external_t_tail_{1.5};
 +  double ext_speed_{0.0}, ext_steer_{0.0};
 +  Clock::time_point ext_time_{};
@@ -2171,6 +2275,8 @@ index 0000000..fb757d1
 +    external_path_pub_->publish(out);
 +  }
 +  double steer_noise_near_{-1.0}, noise_near_range_{3.0};
++  bool open_relax_{false};
++  double open_range_{8.0}, open_lat_ratio_{1.5}, open_preview_{0.2};
 +  bool hold_on_last_plan_{false};
 +  std::vector<tracking::Waypoint> last_plan_;
 +  Clock::time_point last_plan_time_{};
