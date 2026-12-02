@@ -7,7 +7,7 @@ At the given sim times, publish /initialpose at a wrong place: the raceline poin
 The particle filter believes it and must notice and recover by itself (watchdog).
 Also logs /pf/see_through (the watchdog's health signal) to a CSV.
 
-Usage: kidnap_test.py --out health.csv --at 40 80 120 --shift 6
+Usage: kidnap_test.py --out health.csv --at 40 80 120 --shift 6 [--dyaw 0.8]
 """
 # 이 스크립트는 양진우 담당 (측위 시험 도구, 실주행에는 쓰지 않음)
 import argparse, csv
@@ -61,6 +61,7 @@ class Kidnap(Node):
             step = np.median(np.diff(self.wp[:, 3]))
             j = (i + int(round(self.a.shift / step))) % len(self.wp)
             x, y, psi, _ = self.wp[j]
+            psi += self.a.dyaw
             msg = PoseWithCovarianceStamped()
             msg.header.frame_id = 'map'
             msg.pose.pose.position.x, msg.pose.pose.position.y = float(x), float(y)
@@ -76,6 +77,7 @@ def main():
     p.add_argument('--out', required=True)
     p.add_argument('--at', type=float, nargs='*', default=[])
     p.add_argument('--shift', type=float, default=6.0)
+    p.add_argument('--dyaw', type=float, default=0.0)   # heading error added to the kidnap pose [rad]
     a = p.parse_args()
     rclpy.init()
     n = Kidnap(a)

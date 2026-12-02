@@ -13,9 +13,13 @@
 #   MODEL_ARGS="-p deadband:=0.5"          drive_model_odom parameter overrides
 #   EKF velocity vs simulator velocity is always written to velocity.txt (velocity_error.py).
 #   OBST=5 [OBST_SEED=0]                    add 5 unmapped obstacles to the scan (scan_obstacle_relay.py)
-#   KIDNAP="40 80 120" [KIDNAP_SHIFT=6]      wrong /initialpose at those bag times (kidnap_test.py);
+#   KIDNAP="40 80 120" [KIDNAP_SHIFT=6] [KIDNAP_DYAW=0]      wrong /initialpose at those bag times (kidnap_test.py);
 #                                           /pf/see_through is logged to health.csv. The watchdog is
 #                                           off by default: add PF_ARGS="-p relocalize:=true".
+#                                           In replay the car is not really moved, so drive_model_odom
+#                                           keeps its speed (reset_on_initialpose:=false).
+#   GLITCH=4 [GLITCH_SEED=0]               add 12-25 cm forward odometry jumps every ~4 s to the EKF output
+#                                           the particle filter reads (odom_glitch_relay.py; laptop stalls)
 # Note: the recorder's "age" is wall-clock based and meaningless in replay.
 BAG=$(realpath "$1"); OUT=$(realpath -m "$2"); NOISE=${3:-none}; NSEED=${4:-0}
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -30,6 +34,7 @@ start() { setsid bash -c "$1" > "$OUT/$2.log" 2>&1 & pids+=($!); }
 
 start "ros2 launch particle_filter localize_launch.py map_path:=$MAPS/berlin map_name:=berlin" loc
 sleep 6
+[ -n "$GLITCH" ] && PF_ARGS="$PF_ARGS -p odometry_topic:=/glitch/odom"
 if [ -n "$PF_ARGS" ]; then
   pkill -x particle_filter; sleep 1
   start "ros2 run particle_filter particle_filter --ros-args -r __node:=particle_filter --params-file $(ros2 pkg prefix --share particle_filter)/config/localize.yaml $PF_ARGS" pf
@@ -41,7 +46,8 @@ IMU0=/vesc/sensors/imu/raw; [ "$NOISE" != "none" ] && IMU0=/noisy/imu
 sed -e "s|^\( *odom0:\).*|\1 $ODOM0|" -e "s|^\( *imu0:\).*|\1 $IMU0|" "$EKF_YAML" > "$OUT/ekf.yaml"
 [ "$NOISE" != "none" ] && start "python3 $HERE/noise_relay.py --level $NOISE --seed $NSEED" noise
 start "ros2 run robot_localization ekf_node --ros-args -r __node:=ekf_filter_node --params-file $OUT/ekf.yaml -p use_sim_time:=true -r /odometry/filtered:=/early_fusion/odom" ekf
-[ "$ODOM_SRC" != gt ] && start "ros2 run state_estimation drive_model_odom --ros-args -p vehicle_params:=$RS/stack_master/config/SIM/sim_params.yaml $MODEL_ARGS" model
+[ "$ODOM_SRC" != gt ] && start "ros2 run state_estimation drive_model_odom --ros-args -p vehicle_params:=$RS/stack_master/config/SIM/sim_params.yaml ${KIDNAP:+-p reset_on_initialpose:=false} $MODEL_ARGS" model
+[ -n "$GLITCH" ] && start "python3 $HERE/odom_glitch_relay.py --period $GLITCH --seed ${GLITCH_SEED:-0}" glitch
 start "ros2 run frenet_odom_republisher frenet_odom_republisher_node --ros-args -p use_sim_time:=true -p pose_topic:=/pf/viz/inferred_pose $REP_ARGS" rep
 PLAY_ARGS=""
 if [ -n "$OBST" ] && [ "$OBST" -gt 0 ]; then
@@ -52,7 +58,7 @@ sleep 10
 DUR=$(ros2 bag info "$BAG" | awk '/Duration/{gsub("s","",$2); print int($2)+1}')
 start "python3 $HERE/pose_error_recorder.py --out '$OUT/pose_error.csv' --duration $((DUR+8))" rec
 start "python3 $HERE/velocity_error.py --out '$OUT/velocity.txt' --duration $((DUR+8))" vel
-start "python3 $HERE/kidnap_test.py --out '$OUT/health.csv' --shift ${KIDNAP_SHIFT:-6} --at $KIDNAP" kid
+start "python3 $HERE/kidnap_test.py --out '$OUT/health.csv' --shift ${KIDNAP_SHIFT:-6} --dyaw ${KIDNAP_DYAW:-0} --at $KIDNAP" kid
 sleep 2
 ros2 bag play "$BAG" --clock $PLAY_ARGS > "$OUT/play.log" 2>&1
 sleep 8
