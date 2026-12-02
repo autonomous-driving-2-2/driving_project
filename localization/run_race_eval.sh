@@ -8,7 +8,7 @@
 #   pose=gt : base_system pose_source:=gt, controller odom_topic:=/car_state/odom_GT (reference only)
 #   LAPTOP=1  pins node groups to cores, closes RViz and sets OMP_WAIT_POLICY=PASSIVE
 #             (needed on 8-core laptops; leave unset on the lab PC).
-#   VIZ=1     keeps RViz open.
+#   VIZ=1     keeps RViz open (with LAPTOP=1). NOVIZ=1 closes RViz on any PC (RViz on/off comparison).
 #   PF_ARGS="-p range_method:=glt"  restarts the particle filter with parameter overrides (A/B tests),
 #             e.g. PF_ARGS="-p relocalize:=true" for the lost-pose watchdog.
 #   NOISE=mid adds odometry/IMU noise for the EKF (noise_relay.py; none|low|mid|high), to rehearse
@@ -46,7 +46,7 @@ for N in $OBS; do for SEED in $SEEDS; do
   echo "== $POSE obs=$N seed=$SEED"
   start $C_SIM "ros2 launch stack_master base_system_launch.xml map_name:=berlin pose_source:=$POSE" sim
   sleep 15
-  [ -z "$VIZ" ] && [ -n "$LAPTOP" ] && pkill -x rviz2
+  { [ -n "$NOVIZ" ] || { [ -z "$VIZ" ] && [ -n "$LAPTOP" ]; }; } && pkill -x rviz2
   if [ -n "$NOISE" ] && [ "$NOISE" != none ]; then
     sed -e 's|odom0: /car_state/odom_GT|odom0: /noisy/odom|' -e 's|imu0: /vesc/sensors/imu/raw|imu0: /noisy/imu|' \
       "$(ros2 pkg prefix --share state_estimation)/config/ekf_sim.yaml" > "$RUN/ekf_noisy.yaml"
@@ -62,10 +62,15 @@ for N in $OBS; do for SEED in $SEEDS; do
   fi
   start $C_SIM "cd '$RUN' && ros2 launch race_manager race_manager_launch.xml map_name:=berlin seed:=$SEED num_obstacles:=$N plot:=false" rm
   sleep 8
+  # Controller before planner: it starts driving as soon as a planner path arrives, and if the
+  # raceline (/global_waypoints, republished every 0.5 s) is not loaded by then it sets off on the
+  # planner path, steering the other way, and can hit the wall at the start.
+  start $C_CTL "$CTL_ENV ros2 launch controller_cpp mppi_controller_launch.xml map_name:=berlin odom_topic:=$ODOM log_period_ms:=${LOG_MS:-1000}" ctrl
+  timeout 20 bash -c "until grep -q 'Raceline loaded' '$RUN/ctrl.log'; do sleep 0.5; done" \
+    || echo "   warning: controller did not report the raceline within 20 s"
   start $C_PLN "python3 $FW/mppi_planner/ros_node.py --cpp-pp --race-stack $RS --samples 0" planner
   sleep 15
   [ -n "$REC" ] && start $C_PLN "python3 $FW/localization/pose_error_recorder.py --out '$RUN/pose_error.csv' --duration $((DUR-3))" rec
-  start $C_CTL "$CTL_ENV ros2 launch controller_cpp mppi_controller_launch.xml map_name:=berlin odom_topic:=$ODOM log_period_ms:=${LOG_MS:-1000}" ctrl
   sleep "$DUR"
   cleanup
 done; done
