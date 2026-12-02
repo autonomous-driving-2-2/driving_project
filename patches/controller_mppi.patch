@@ -1438,10 +1438,10 @@ index 0000000..9dc227f
 +}  // namespace tracking
 diff --git a/controller_cpp/launch/mppi_controller_launch.xml b/controller_cpp/launch/mppi_controller_launch.xml
 new file mode 100644
-index 0000000..1ca7240
+index 0000000..6a2e7fb
 --- /dev/null
 +++ b/controller_cpp/launch/mppi_controller_launch.xml
-@@ -0,0 +1,162 @@
+@@ -0,0 +1,168 @@
 +<launch>
 +  <arg name="max_speed" default="8.5"/>
 +  <arg name="map_name" default="berlin"/>
@@ -1487,6 +1487,9 @@ index 0000000..1ca7240
 +  <arg name="speed_preview" default="0.0"/>
 +  <arg name="clearance_per_speed" default="0.0"/>
 +  <arg name="open_relax" default="false"/>
++  <arg name="curve_relax" default="false"/>
++  <arg name="curve_threshold" default="0.5"/>
++  <arg name="curve_lookahead" default="4.0"/>
 +  <arg name="open_range" default="8.0"/>
 +  <arg name="open_lat_ratio" default="1.5"/>
 +  <arg name="open_preview" default="0.2"/>
@@ -1574,6 +1577,9 @@ index 0000000..1ca7240
 +    <param name="speed_preview" value="$(var speed_preview)"/>
 +    <param name="clearance_per_speed" value="$(var clearance_per_speed)"/>
 +    <param name="open_relax" value="$(var open_relax)"/>
++    <param name="curve_relax" value="$(var curve_relax)"/>
++    <param name="curve_threshold" value="$(var curve_threshold)"/>
++    <param name="curve_lookahead" value="$(var curve_lookahead)"/>
 +    <param name="open_range" value="$(var open_range)"/>
 +    <param name="open_lat_ratio" value="$(var open_lat_ratio)"/>
 +    <param name="open_preview" value="$(var open_preview)"/>
@@ -1618,10 +1624,10 @@ index 0f5db12..ff17a8a 100755
    <depend>nav_msgs</depend>
 diff --git a/controller_cpp/src/mppi_controller_node.cpp b/controller_cpp/src/mppi_controller_node.cpp
 new file mode 100644
-index 0000000..f550d33
+index 0000000..1b2af48
 --- /dev/null
 +++ b/controller_cpp/src/mppi_controller_node.cpp
-@@ -0,0 +1,719 @@
+@@ -0,0 +1,739 @@
 +#include "mppi_tracker.hpp"
 +#include "raceline_avoider.hpp"
 +#include "hybrid_astar.hpp"
@@ -1720,6 +1726,9 @@ index 0000000..f550d33
 +    settings_.speed_preview=declare_parameter("speed_preview",0.0);
 +    settings_.clearance_per_speed=declare_parameter("clearance_per_speed",0.0);
 +    open_relax_=declare_parameter("open_relax",false);
++    curve_relax_=declare_parameter("curve_relax",false);
++    curve_threshold_=declare_parameter("curve_threshold",0.5);
++    curve_lookahead_=declare_parameter("curve_lookahead",4.0);
 +    open_range_=declare_parameter("open_range",8.0);
 +    open_lat_ratio_=declare_parameter("open_lat_ratio",1.5);
 +    open_preview_=declare_parameter("open_preview",0.2);
@@ -2088,6 +2097,21 @@ index 0000000..f550d33
 +      tracker_->set_external(raceline_mode && ext_time_!=Clock::time_point{} &&
 +        std::chrono::duration<double>(start-ext_time_).count()<0.15 && std::isfinite(ext_speed_) && std::isfinite(ext_steer_),
 +        ext_steer_,std::max(0.0,ext_speed_));
++    if (curve_relax_ && raceline_mode && plan.path.size()>=5) {
++      // Relaxed limits where the plan ahead is gentle, conservative ones
++      // ahead of tight curves (where ALL2's collisions were). Curvature of
++      // the planned path, so it does not depend on the location.
++      double kmax=0.0, along=0.0;
++      for (size_t i=1;i+1<plan.path.size() && along<curve_lookahead_;++i) {
++        const auto& p0=plan.path[i-1]; const auto& p1=plan.path[i]; const auto& p2=plan.path[i+1];
++        const double ax=p1.x-p0.x, ay=p1.y-p0.y, bx=p2.x-p1.x, by=p2.y-p1.y;
++        const double den=std::hypot(ax,ay)*std::hypot(bx,by)*std::hypot(ax+bx,ay+by);
++        if (den>1e-9) kmax=std::max(kmax,2.0*std::abs(ax*by-ay*bx)/den);
++        along+=std::hypot(ax,ay);
++      }
++      if (kmax>curve_threshold_) tracker_->set_limits(settings_.steer_cap_off,settings_.lat_penalty_ratio,settings_.protection_gain,settings_.speed_preview);
++      else tracker_->set_limits(true,open_lat_ratio_,0.0,open_preview_);
++    }
 +    if (open_relax_) {
 +      bool near=false;
 +      for (const auto& o:obstacles_)
@@ -2289,6 +2313,8 @@ index 0000000..f550d33
 +  }
 +  double steer_noise_near_{-1.0}, noise_near_range_{3.0};
 +  bool open_relax_{false};
++  bool curve_relax_{false};
++  double curve_threshold_{0.5}, curve_lookahead_{4.0};
 +  double open_range_{8.0}, open_lat_ratio_{1.5}, open_preview_{0.2};
 +  bool hold_on_last_plan_{false};
 +  std::vector<tracking::Waypoint> last_plan_;
