@@ -307,6 +307,12 @@ localization/run_race_eval.sh ~/eval_gt gt "1 3 5" "2026 7 42" 180 | tee ~/eval_
 ```
 
 A와 B는 같은 조건(PF를 같은 방식으로 재시작)에서 watchdog만 다릅니다.
+`LAPTOP=1` 없이 실행하면 RViz가 켜진 채로 돕니다(채점 때와 비슷한 조건). 시간이 되면 RViz를 끈 비교도 한 줄 더 돌려 주세요.
+
+```bash
+# (선택) D. A와 같은 설정, RViz 끔 — RViz 부하가 결과에 주는 영향 확인
+NOVIZ=1 PF_ARGS="-p relocalize:=false" localization/run_race_eval.sh ~/eval_wd_off_noviz pf "1 3 5" "2026 7 42" 180 | tee ~/eval_wd_off_noviz.txt
+```
 
 **3. 결과 보내기**
 
@@ -322,6 +328,21 @@ pf_obs1_seed2026               15         10     10.42          0     0
 | `clean_laps` | 첫 충돌 전까지 연속 무충돌 랩 (최대 10, 평가 지표) |
 | `best_lap` | 무충돌 완주 랩 중 최고 기록(초, 평가 지표) |
 | `reloc` | watchdog이 위치를 다시 잡은 횟수 |
+
+**Claude Code에게 맡길 때:** `~/forza_ws`에서 Claude Code를 열고 아래 글을 그대로 붙여 넣으면 됩니다.
+
+```text
+README.md의 "측위 → 팀원 실행 안내"를 그대로 실행해 줘. 규칙:
+1. 코드와 설정 파일은 고치지 말고, README에 적힌 명령만 실행해.
+2. 1단계 전에 `git -C race_stack status --short`를 보여 줘. particle_filter,
+   utilities/nodes/frenet_odom_republisher, state_estimation 폴더에 내가 만든 수정이 있으면
+   되돌리기 전에 멈추고 물어봐 (git checkout이 그 수정을 지운다).
+3. `git apply --check`나 빌드가 실패하면 멈추고 오류를 보여 줘. 우회하지 마.
+4. 2단계의 A, B, C(가능하면 D) 명령은 한 줄에 약 35분 걸리니 백그라운드로 하나씩 차례로 돌리고,
+   동시에 두 개를 돌리지 마. 실행 중에는 다른 ROS 노드를 띄우지 마.
+5. 끝나면 ~/eval_*.txt 마지막 표를 모아서 보여 주고, reloc이 1 이상인 실행은
+   그 폴더 pf.log의 RELOCALIZED 줄도 같이 보여 줘.
+```
 
 **판단 기준:** A에서 `reloc`은 항상 0입니다. B에서 `reloc`이 0이고 랩 결과가 A와 비슷하면 watchdog은 평소 주행을 방해하지 않는 것이므로
 기본값을 켭니다. B에서 `reloc`이 1 이상이면 그 실행 폴더(`~/eval_wd_on/pf_obs*_seed*/`)의 `pf.log`에서 `RELOCALIZED` 줄을 함께 보내 주세요.
