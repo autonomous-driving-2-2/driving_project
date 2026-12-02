@@ -184,10 +184,10 @@ index 0000000..7bbd226
 +}  // namespace tracking
 diff --git a/controller_cpp/include/mppi_tracker.hpp b/controller_cpp/include/mppi_tracker.hpp
 new file mode 100644
-index 0000000..f91579a
+index 0000000..fbac95c
 --- /dev/null
 +++ b/controller_cpp/include/mppi_tracker.hpp
-@@ -0,0 +1,612 @@
+@@ -0,0 +1,637 @@
 +#pragma once
 +#include <algorithm>
 +#include <array>
@@ -526,6 +526,31 @@ index 0000000..f91579a
 +  // through this model fit best with that delay: 5.5 -> 4.0 cm, 0.059 ->
 +  // 0.039 rad after 0.5 s). Planning from the delayed state keeps the
 +  // prediction aligned with what the car will actually do.
++  // Is an external command (e.g. PP/MAP) safe to apply now? Apply it for
++  // t_cmd, then require at least one hard-braking escape (several steering
++  // choices) that stays clear for t_tail. Same clearance rule as rollouts.
++  bool external_safe(const State& initial,double steer,double speed,
++                     const std::vector<Point>& obstacles,double t_cmd,double t_tail) const {
++    const double initial_clearance=distance(initial,obstacles);
++    const double need=std::max(0.001,std::min(p_.collision_radius,initial_clearance));
++    State st=initial;
++    for (double t=0.0;t<t_cmd-1e-9;t+=p_.dt) {
++      const bool acc=speed>=st.speed;
++      const double kp=acc ? 10.0*9.51/20.0 : 10.0*9.51/5.0;
++      Control u{std::clamp(kp*(speed-st.speed),-p_.braking,acceleration_limit(st,steer)),steer};
++      st=step(st,u);
++      if (distance(st,obstacles)+1e-6<need) return false;
++    }
++    for (double s_tail : {steer,0.0,-p_.max_steer,p_.max_steer,0.5*steer}) {
++      State e=st; bool ok=true;
++      for (double t=0.0;t<t_tail-1e-9 && e.speed>0.05;t+=p_.dt) {
++        e=step(e,Control{-p_.braking,s_tail});
++        if (distance(e,obstacles)+1e-6<need) { ok=false; break; }
++      }
++      if (ok) return true;
++    }
++    return false;
++  }
 +  void set_steer_noise(double v) { p_.steer_noise=v; }
 +  double steer_noise() const { return p_.steer_noise; }
 +  State predict(State state, double steer_cmd, double speed_cmd, double t) const {
@@ -1347,10 +1372,10 @@ index 0000000..9dc227f
 +}  // namespace tracking
 diff --git a/controller_cpp/launch/mppi_controller_launch.xml b/controller_cpp/launch/mppi_controller_launch.xml
 new file mode 100644
-index 0000000..0f50897
+index 0000000..d105b9f
 --- /dev/null
 +++ b/controller_cpp/launch/mppi_controller_launch.xml
-@@ -0,0 +1,130 @@
+@@ -0,0 +1,136 @@
 +<launch>
 +  <arg name="max_speed" default="8.5"/>
 +  <arg name="map_name" default="berlin"/>
@@ -1397,6 +1422,9 @@ index 0000000..0f50897
 +  <arg name="steer_noise" default="0.16"/>
 +  <arg name="acceleration_noise" default="2.0"/>
 +  <arg name="steer_noise_near" default="-1.0"/>
++  <arg name="external_tracker" default="false"/>
++  <arg name="external_t_cmd" default="0.3"/>
++  <arg name="external_t_tail" default="1.5"/>
 +  <arg name="noise_near_range" default="3.0"/>
 +  <arg name="avoid_soft_clearance" default="0.70"/>
 +  <arg name="path_weight" default="30.0"/>
@@ -1466,6 +1494,9 @@ index 0000000..0f50897
 +    <param name="steer_noise" value="$(var steer_noise)"/>
 +    <param name="acceleration_noise" value="$(var acceleration_noise)"/>
 +    <param name="steer_noise_near" value="$(var steer_noise_near)"/>
++    <param name="external_tracker" value="$(var external_tracker)"/>
++    <param name="external_t_cmd" value="$(var external_t_cmd)"/>
++    <param name="external_t_tail" value="$(var external_t_tail)"/>
 +    <param name="noise_near_range" value="$(var noise_near_range)"/>
 +    <param name="acceleration_weight" value="$(var acceleration_weight)"/>
 +    <param name="detour_lateral_acc" value="$(var detour_lateral_acc)"/>
@@ -1495,10 +1526,10 @@ index 0f5db12..ff17a8a 100755
    <depend>nav_msgs</depend>
 diff --git a/controller_cpp/src/mppi_controller_node.cpp b/controller_cpp/src/mppi_controller_node.cpp
 new file mode 100644
-index 0000000..1a42ee2
+index 0000000..fb757d1
 --- /dev/null
 +++ b/controller_cpp/src/mppi_controller_node.cpp
-@@ -0,0 +1,644 @@
+@@ -0,0 +1,692 @@
 +#include "mppi_tracker.hpp"
 +#include "raceline_avoider.hpp"
 +#include "hybrid_astar.hpp"
@@ -1651,6 +1682,15 @@ index 0000000..1a42ee2
 +    drive_=create_publisher<ackermann_msgs::msg::AckermannDriveStamped>("/drive",10);
 +    prediction_=create_publisher<visualization_msgs::msg::Marker>("/mppi_controller/prediction",10);
 +    reference_pub_=create_publisher<visualization_msgs::msg::Marker>("/mppi_controller/reference",10);
++    external_tracker_=declare_parameter("external_tracker",false);
++    external_t_cmd_=declare_parameter("external_t_cmd",0.3);
++    external_t_tail_=declare_parameter("external_t_tail",1.5);
++    if (external_tracker_) {
++      external_path_pub_=create_publisher<f110_msgs::msg::WpntArray>("/mppi_ctrl/local_waypoints",10);
++      external_drive_sub_=create_subscription<ackermann_msgs::msg::AckermannDriveStamped>("/pp/drive",10,
++        [this](ackermann_msgs::msg::AckermannDriveStamped::SharedPtr m){
++          ext_speed_=m->drive.speed; ext_steer_=m->drive.steering_angle; ext_time_=Clock::now(); });
++    }
 +    raceline_sub_=create_subscription<f110_msgs::msg::WpntArray>("/global_waypoints",10,
 +      [this](f110_msgs::msg::WpntArray::ConstSharedPtr message) {
 +        if (avoider_->ready() || message->wpnts.size()<10) return;
@@ -1937,6 +1977,7 @@ index 0000000..1a42ee2
 +        if (std::hypot(o.x-state.x,o.y-state.y)<noise_near_range_) { near=true; break; }
 +      tracker_->set_steer_noise(near ? steer_noise_near_ : settings_.steer_noise);
 +    }
++    if (external_tracker_ && raceline_mode) publish_external_path(plan.path,!plan.full);
 +    tracking::Result result;
 +    bool held_on_plan=false;
 +    if ((hold || stub) && hold_on_last_plan_ && last_plan_.size()>=5 &&
@@ -1979,7 +2020,15 @@ index 0000000..1a42ee2
 +    const bool valid=result.feasible && milliseconds<timeout_*1000 &&
 +                     std::isfinite(result.speed) && std::isfinite(result.steer);
 +    const bool steer_ok=result.emergency && std::isfinite(result.steer);
-+    publish(valid ? result.speed : 0.0,valid ? result.steer : (steer_ok ? result.steer : last_steer_));
++    bool ext_ok=false;
++    if (external_tracker_ && raceline_mode && !hold && ext_time_!=Clock::time_point{} &&
++        std::chrono::duration<double>(start-ext_time_).count()<0.15 && std::isfinite(ext_speed_) && std::isfinite(ext_steer_)) {
++      ext_ok=tracker_->external_safe(state,ext_steer_,std::max(0.0,ext_speed_),obstacles_,external_t_cmd_,external_t_tail_);
++      ext_ok ? ++ext_used_ : ++ext_vetoed_;
++      RCLCPP_INFO_THROTTLE(get_logger(),*get_clock(),2000,"[MPPI_CONTROL] external tracker used=%d vetoed=%d",ext_used_,ext_vetoed_);
++    }
++    if (ext_ok) publish(ext_speed_,ext_steer_);
++    else publish(valid ? result.speed : 0.0,valid ? result.steer : (steer_ok ? result.steer : last_steer_));
 +    if (result.emergency) {
 +      RCLCPP_WARN_THROTTLE(get_logger(),*get_clock(),500,
 +        "[MPPI_CONTROL] emergency brake: no safe sample, steer=%.3f clearance=%.3f",result.steer,result.clearance);
@@ -2091,6 +2140,36 @@ index 0000000..1a42ee2
 +  double emergency_braking_{9.0};
 +  double anchor_obstacle_range_{6.0};
 +  double command_delay_{0.0}, last_speed_cmd_{0.0};
++  bool external_tracker_{false};
++  double external_t_cmd_{0.3}, external_t_tail_{1.5};
++  double ext_speed_{0.0}, ext_steer_{0.0};
++  Clock::time_point ext_time_{};
++  int ext_used_{0}, ext_vetoed_{0};
++  rclcpp::Publisher<f110_msgs::msg::WpntArray>::SharedPtr external_path_pub_;
++  rclcpp::Subscription<ackermann_msgs::msg::AckermannDriveStamped>::SharedPtr external_drive_sub_;
++  // Our plan, with the tracker's own speed profile, in the waypoint format
++  // the race_stack PP/MAP controller reads (x, y, s, v, psi, kappa).
++  void publish_external_path(const std::vector<tracking::Waypoint>& path,bool zero_end) {
++    if (path.size()<3) return;
++    const auto prof=tracker_->speed_profile(path,true,zero_end);
++    f110_msgs::msg::WpntArray out; out.header.stamp=now(); out.header.frame_id="map";
++    double s=0.0;
++    for (size_t i=0;i<prof.size();++i) {
++      if (i>0) s+=std::hypot(prof[i].x-prof[i-1].x,prof[i].y-prof[i-1].y);
++      const size_t a=i>0?i-1:0, b=std::min(prof.size()-1,i+1);
++      const double psi=std::atan2(prof[b].y-prof[a].y,prof[b].x-prof[a].x);
++      double kappa=0.0;
++      if (i>0 && i+1<prof.size()) {
++        const double ax=prof[i].x-prof[i-1].x, ay=prof[i].y-prof[i-1].y, bx=prof[i+1].x-prof[i].x, by=prof[i+1].y-prof[i].y;
++        const double den=std::hypot(ax,ay)*std::hypot(bx,by)*std::hypot(ax+bx,ay+by);
++        if (den>1e-9) kappa=2.0*(ax*by-ay*bx)/den;
++      }
++      f110_msgs::msg::Wpnt w; w.id=static_cast<int>(i); w.x_m=prof[i].x; w.y_m=prof[i].y; w.s_m=s;
++      w.vx_mps=std::max(0.0,prof[i].speed); w.psi_rad=psi; w.kappa_radpm=kappa;
++      out.wpnts.push_back(w);
++    }
++    external_path_pub_->publish(out);
++  }
 +  double steer_noise_near_{-1.0}, noise_near_range_{3.0};
 +  bool hold_on_last_plan_{false};
 +  std::vector<tracking::Waypoint> last_plan_;
