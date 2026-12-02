@@ -1345,10 +1345,10 @@ index 0000000..9dc227f
 +}  // namespace tracking
 diff --git a/controller_cpp/launch/mppi_controller_launch.xml b/controller_cpp/launch/mppi_controller_launch.xml
 new file mode 100644
-index 0000000..5da5f7a
+index 0000000..5f554e3
 --- /dev/null
 +++ b/controller_cpp/launch/mppi_controller_launch.xml
-@@ -0,0 +1,124 @@
+@@ -0,0 +1,126 @@
 +<launch>
 +  <arg name="max_speed" default="8.5"/>
 +  <arg name="map_name" default="berlin"/>
@@ -1390,6 +1390,8 @@ index 0000000..5da5f7a
 +  <arg name="astar_speed" default="1.5"/>
 +  <arg name="seed_speed_gain" default="2.0"/>
 +  <arg name="open_end" default="false"/>
++  <arg name="samples" default="256"/>
++  <arg name="horizon" default="40"/>
 +  <arg name="steer_noise" default="0.16"/>
 +  <arg name="acceleration_noise" default="2.0"/>
 +  <arg name="avoid_soft_clearance" default="0.70"/>
@@ -1413,14 +1415,14 @@ index 0000000..5da5f7a
 +    <param name="replan_speed" value="true"/>
 +    <param name="max_acceleration" value="$(var max_acceleration)"/>
 +    <param name="max_braking" value="$(var max_braking)"/>
-+    <param name="samples" value="256"/>
++    <param name="samples" value="$(var samples)"/>
 +    <param name="clearance_speed_gain" value="0.0"/>
 +    <param name="path_weight" value="$(var path_weight)"/>
 +    <param name="temperature" value="$(var temperature)"/>
 +    <param name="heading_weight" value="3.0"/>
 +    <param name="odom_topic" value="/car_state/odom_GT"/>
 +    <param name="estimate_slip_from_pose" value="true"/>
-+    <param name="horizon" value="40"/>
++    <param name="horizon" value="$(var horizon)"/>
 +    <param name="collision_radius" value="$(var collision_radius)"/>
 +    <param name="use_raceline" value="$(var use_raceline)"/>
 +    <param name="raceline_speed_scale" value="$(var raceline_speed_scale)"/>
