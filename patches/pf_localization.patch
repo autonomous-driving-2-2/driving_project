@@ -1,8 +1,8 @@
 diff --git a/particle_filter/config/localize.yaml b/particle_filter/config/localize.yaml
-index cfbf401..5d20644 100755
+index cfbf401..445ec0d 100755
 --- a/particle_filter/config/localize.yaml
 +++ b/particle_filter/config/localize.yaml
-@@ -11,8 +11,12 @@ particle_filter:
+@@ -11,8 +11,23 @@ particle_filter:
      viz: 1
      max_viz_particles: 60
      # ray marching method
@@ -14,14 +14,25 @@ index cfbf401..5d20644 100755
 +    # 112 -> 360 (1도 칸) — 양진우 담당. GLT는 방향을 칸으로 근사하므로 112칸(3.2도)에서는 heading p95가
 +    # 0.57 -> 0.89도로 나빠졌고, 360칸에서 0.62도로 회복. 표 메모리 약 260 MB.
 +    theta_discretization: 360
++    # 양진우 담당. 'scan': 스캔이 들어올 때 갱신하고, 이동량은 EKF 오도메트리를 스캔 시각에 맞춰 보간
++    # (기존 'odom'은 EKF 시각의 이동량과 최신 스캔을 섞어 최대 ~10 ms 어긋남).
++    update_trigger: 'scan'
++    max_update_rate: 50.0
++    # 양진우 담당. 출력 위치를 스캔-지도 정합(부호 거리장 Gauss-Newton)으로 미세 보정. 파티클은 그대로 두고
++    # 보정량이 15 cm / 2도 이하일 때만 사용. 녹화 재생(노이즈 강함): 위치 RMSE 2.83 -> 0.78 cm, heading p95 0.55 -> 0.28도.
++    refine: true
++    # 양진우 담당. 위치 상실 watchdog: 벽을 뚫는 빔이 많거나 스캔-지도 정합도가 0.35 미만인 갱신이 15번 이어지면
++    # 레이스라인 후보 40개를 전체 스캔 정합으로 다시 채점해, 정합도 0.6 이상이고 현재보다 확실히 좋을 때만 옮김.
++    # 녹화 재생(노이즈 강함): 일부러 틀린 위치 3번 모두 0.5~0.65초에 복구. 노트북 실주행 9회(장애물 1/3/5, seed 3개): 오작동 0회.
++    relocalize: true
      # range data filtering
      max_range: 30
      fine_timing: 0
 diff --git a/particle_filter/package.xml b/particle_filter/package.xml
-index 7a17dd9..9ac2595 100755
+index 7a17dd9..4953957 100755
 --- a/particle_filter/package.xml
 +++ b/particle_filter/package.xml
-@@ -13,6 +13,7 @@
+@@ -13,11 +13,13 @@
    <depend>sensor_msgs</depend>
    <depend>std_msgs</depend>
    <depend>nav_msgs</depend>
@@ -29,11 +40,17 @@ index 7a17dd9..9ac2595 100755
    <depend>nav2_lifecycle_manager</depend>
    <depend>nav2_msgs</depend>
    <depend>nav2_map_server</depend>
+   <depend>tf_transformations</depend>
+   <depend>python-transforms3d-pip</depend>
++  <exec_depend>python3-scipy</exec_depend>
+ 
+   <test_depend>ament_copyright</test_depend>
+   <test_depend>ament_flake8</test_depend>
 diff --git a/particle_filter/particle_filter/particle_filter.py b/particle_filter/particle_filter/particle_filter.py
-index 1b90f17..f04d359 100755
+index 1b90f17..febb9d5 100755
 --- a/particle_filter/particle_filter/particle_filter.py
 +++ b/particle_filter/particle_filter/particle_filter.py
-@@ -25,8 +25,10 @@ import rclpy
+@@ -25,10 +25,13 @@ import rclpy
  from rclpy.node import Node
  
  # libraries
@@ -43,8 +60,11 @@ index 1b90f17..f04d359 100755
 +from f110_msgs.msg import WpntArray
  import time
  from threading import Lock
++from collections import deque
  from particle_filter import utils as Utils
-@@ -38,7 +40,7 @@ from tf2_ros import TransformBroadcaster
+ 
+ # TF
+@@ -38,7 +41,7 @@ from tf2_ros import TransformBroadcaster
  import tf_transformations
  
  # messages
@@ -53,7 +73,7 @@ index 1b90f17..f04d359 100755
  from sensor_msgs.msg import LaserScan, Joy
  from visualization_msgs.msg import Marker
  from geometry_msgs.msg import Point, Pose, PoseStamped, PoseArray, Quaternion, PolygonStamped, Polygon, Point32, PoseWithCovarianceStamped, PointStamped, TransformStamped
-@@ -85,6 +87,43 @@ class ParticleFiler(Node):
+@@ -85,6 +88,78 @@ class ParticleFiler(Node):
          self.declare_parameter('motion_dispersion_theta')
          self.declare_parameter('scan_topic')
          self.declare_parameter('odometry_topic')
@@ -94,10 +114,45 @@ index 1b90f17..f04d359 100755
 +        self.declare_parameter('reloc_ratio', 0.3)        # see-through fraction that counts as bad
 +        self.declare_parameter('reloc_scans', 15)         # consecutive bad updates before acting
 +        self.declare_parameter('reloc_cooldown', 1.0)     # s between attempts
++        # reloc_verify — 양진우 담당. Re-rank the best distinct relocalization candidates by full-scan
++        # map fit (scan_fit) instead of trusting the single best 120-beam likelihood.
++        self.declare_parameter('reloc_verify', True)
++        self.declare_parameter('reloc_hypotheses', 40)    # distinct candidates checked
++        self.declare_parameter('reloc_min_fit', 0.6)      # beams within 5 cm of a wall
++        # A pose whose refined scan fit stays below this also counts as a bad update (with refine on).
++        self.declare_parameter('reloc_fit_trigger', 0.35)
++        # motion_dispersion_lon_rel — 양진우 담당. Extra noise along the heading, proportional to the
++        # odometry step. The simulator advances 10 ms per step but stamps messages with the wall clock;
++        # when the laptop stalls, one step can carry a 30 ms stamp gap and the EKF moves the car 2-3x
++        # too far (12-20 cm at 6 m/s), more than the fixed 2 cm spread covers: all weights hit zero.
++        self.declare_parameter('motion_dispersion_lon_rel', 0.3)
++        # collapse_recover — 양진우 담당. When every particle weight is zero, fit the full scan around the
++        # predicted pose (30 cm gate) and re-seed there instead of keeping a cloud that explains nothing.
++        self.declare_parameter('collapse_recover', True)
++        # update_trigger — 양진우 담당. 'odom': update on every EKF sample with the newest scan (motion
++        # between EKF stamps, measurement at the scan stamp: up to ~10 ms apart). 'scan': update on
++        # the scan, with the motion taken from the EKF odometry interpolated to the scan stamps.
++        self.declare_parameter('update_trigger', 'odom')
++        self.declare_parameter('max_update_rate', 50.0)   # Hz, scan trigger only (0 = every scan)
++        # refine — 양진우 담당. Scan-to-map refinement of the output pose: a few Gauss-Newton steps
++        # aligning the scan end points with the zero level of the map's signed distance field
++        # (likelihood-field / ICP-style, as in scan matchers such as Cartographer's). The particle
++        # cloud is not touched; the refined pose is only published when the correction is small.
++        self.declare_parameter('refine', False)
++        self.declare_parameter('refine_beam_step', 2)        # use every n-th of the 1080 beams
++        self.declare_parameter('refine_iters', 6)
++        self.declare_parameter('refine_gate', 0.15)          # m, points farther from a wall are ignored
++        self.declare_parameter('refine_huber', 0.03)         # m
++        # Scan end points of the simulator lie ~3 cm inside the wall cells (it stops a ray in the
++        # first occupied cell). Calibrated offline on a recorded drive; a map/sensor constant.
++        self.declare_parameter('refine_surface_offset', -0.03)
++        self.declare_parameter('refine_max_shift', 0.15)     # m, larger corrections are rejected
++        self.declare_parameter('refine_max_rot', 0.035)      # rad
++        self.declare_parameter('refine_min_inliers', 0.3)    # fraction of the beams used
  
          # parameters
          self.ANGLE_STEP           = self.get_parameter('angle_step').value
-@@ -126,6 +165,8 @@ class ParticleFiler(Node):
+@@ -126,8 +201,19 @@ class ParticleFiler(Node):
          self.range_method = None
          self.last_time = None
          self.last_stamp = None
@@ -105,14 +160,26 @@ index 1b90f17..f04d359 100755
 +        self.scan_stamp = None
          self.first_sensor_update = True
          self.state_lock = Lock()
++        self.odom_buf = deque(maxlen=200)    # (t, x, y, unwrapped theta, vx, vy, wz) of the EKF odom
++        self.prev_scan_odom = None           # EKF odom pose interpolated to the last used scan
++        self.refine_rejects = 0
++        self.collapsed = False
++        self.collapse_recoveries = 0
++        self.last_fit = None
++        self.fit_log = []
++        self.refine_ranges = None
++        self.last_update_scan_t = None
  
-@@ -185,6 +226,18 @@ class ParticleFiler(Node):
+         # cache this to avoid memory allocation in motion model
+         self.local_deltas = np.zeros((self.MAX_PARTICLES, 3))
+@@ -185,6 +271,19 @@ class ParticleFiler(Node):
              '/initialpose',
              self.clicked_pose,
              1)
 +        self.init_mode = self.get_parameter('init_mode').value
 +        self.raceline_initialized = False
 +        self.pending_raceline = None
++        self.pending_pose = None
 +        self.raceline_wpnts = None
 +        self.health_pub = self.create_publisher(Float32, '/pf/see_through', 1)
 +        self.bad_updates = 0
@@ -125,7 +192,15 @@ index 1b90f17..f04d359 100755
          self.click_sub = self.create_subscription(
              PointStamped,
              '/clicked_point',
-@@ -276,6 +329,7 @@ class ParticleFiler(Node):
+@@ -237,6 +336,7 @@ class ParticleFiler(Node):
+ 
+         # 0: not permissible, 1: permissible
+         self.permissible_region = np.zeros_like(array_255, dtype=bool)
++        self.build_sdf(array_255)
+         self.permissible_region[array_255==0] = 1
+         self.map_initialized = True
+ 
+@@ -276,6 +376,7 @@ class ParticleFiler(Node):
          
          return
  
@@ -133,7 +208,7 @@ index 1b90f17..f04d359 100755
      def visualize(self):
          '''
          Publish various visualization messages.
-@@ -286,7 +340,7 @@ class ParticleFiler(Node):
+@@ -286,7 +387,7 @@ class ParticleFiler(Node):
          if self.pose_pub.get_subscription_count() > 0 and isinstance(self.inferred_pose, np.ndarray):
              # Publish the inferred pose for visualization
              ps = PoseStamped()
@@ -142,7 +217,7 @@ index 1b90f17..f04d359 100755
              ps.header.frame_id = 'map'
              ps.pose.position.x = self.inferred_pose[0]
              ps.pose.position.y = self.inferred_pose[1]
-@@ -340,12 +394,19 @@ class ParticleFiler(Node):
+@@ -340,16 +441,175 @@ class ParticleFiler(Node):
          if not isinstance(self.laser_angles, np.ndarray):
              self.get_logger().info('...Received first LiDAR message')
              self.laser_angles = np.linspace(msg.angle_min, msg.angle_max, len(msg.ranges))
@@ -159,12 +234,209 @@ index 1b90f17..f04d359 100755
              self.get_logger().info(str(self.downsampled_angles.shape[0]))
  
 -        r = np.asarray(msg.ranges[::self.ANGLE_STEP], dtype=np.float32)
-+        r = np.asarray(msg.ranges, dtype=np.float32)[self.beam_idx]
++        full = np.asarray(msg.ranges, dtype=np.float32)
++        self.refine_ranges = full
++        r = full[self.beam_idx]
 +        self.scan_stamp = msg.header.stamp
          # Inf/NaN 처리: Inf는 최대거리로, NaN은 최대거리(또는 0)로 통일
          r[~np.isfinite(r)] = self.MAX_RANGE_METERS
          self.downsampled_ranges = r
-@@ -419,6 +480,96 @@ class ParticleFiler(Node):
+         self.lidar_initialized = True
++        if self.get_parameter('update_trigger').value == 'scan':
++            self.scan_update()
++
++    # build_sdf, sdf_lookup, refine_pose 함수는 양진우 담당
++    def build_sdf(self, grid):
++        '''Signed distance (m) to the wall surface: + in free space, - inside walls, 0 midway
++        between a free and an occupied cell centre, with its gradient for Gauss-Newton.'''
++        from scipy.ndimage import distance_transform_edt
++        res = float(self.map_info.resolution)
++        free = grid == 0
++        self.sdf = (np.where(free, distance_transform_edt(free), -distance_transform_edt(~free)) * res
++                    ).astype(np.float32)
++        self.sdf_gy, self.sdf_gx = [g.astype(np.float32) for g in np.gradient(self.sdf, res)]
++        self.sdf_origin = (self.map_info.origin.position.x, self.map_info.origin.position.y)
++
++    def sdf_lookup(self, X, Y):
++        '''Bilinear SDF and gradient at map points (X, Y).'''
++        res = float(self.map_info.resolution)
++        c = (X - self.sdf_origin[0]) / res - 0.5
++        r = (Y - self.sdf_origin[1]) / res - 0.5
++        h, w = self.sdf.shape
++        c = np.clip(c, 0, w - 1.001); r = np.clip(r, 0, h - 1.001)
++        c0 = c.astype(np.int32); r0 = r.astype(np.int32)
++        fc = c - c0; fr = r - r0
++        out = []
++        for f in (self.sdf, self.sdf_gx, self.sdf_gy):
++            out.append((f[r0, c0] * (1 - fc) + f[r0, c0 + 1] * fc) * (1 - fr)
++                       + (f[r0 + 1, c0] * (1 - fc) + f[r0 + 1, c0 + 1] * fc) * fr)
++        return out
++
++    def refine_pose(self, laser):
++        '''Gauss-Newton on (x, y, theta) of the laser pose. Returns the refined pose, or the
++        input unchanged if too few beams fit the map or the correction is implausibly large.'''
++        step = max(1, int(self.get_parameter('refine_beam_step').value))
++        rng = self.refine_ranges[::step]
++        ang = self.laser_angles[::step]
++        ok = np.isfinite(rng) & (rng < 0.9 * self.MAX_RANGE_METERS) & (rng > 0.05)
++        rng, ang = rng[ok].astype(np.float64), ang[ok]
++        if rng.size < 30:
++            return laser
++        lx, ly = rng * np.cos(ang), rng * np.sin(ang)
++        gate = float(self.get_parameter('refine_gate').value)
++        hub = float(self.get_parameter('refine_huber').value)
++        off = float(self.get_parameter('refine_surface_offset').value)
++        p = np.array(laser, dtype=np.float64)
++        n_in = 0
++        for _ in range(int(self.get_parameter('refine_iters').value)):
++            c, s_ = math.cos(p[2]), math.sin(p[2])
++            X = p[0] + c * lx - s_ * ly
++            Y = p[1] + s_ * lx + c * ly
++            d, gx, gy = self.sdf_lookup(X, Y)
++            r = d - off
++            inl = np.abs(r) < gate
++            n_in = int(inl.sum())
++            if n_in < 20:
++                self.last_fit = 0.0
++                return laser
++            J = np.stack([gx, gy, gx * (-s_ * lx - c * ly) + gy * (c * lx - s_ * ly)], 1)[inl]
++            rr = r[inl]
++            w = np.where(np.abs(rr) < hub, 1.0, hub / np.maximum(np.abs(rr), 1e-9))
++            H = J.T @ (J * w[:, None]) + 1e-4 * np.eye(3)
++            dp = -np.linalg.solve(H, J.T @ (w * rr))
++            p += dp
++            if abs(dp[0]) < 1e-4 and abs(dp[1]) < 1e-4 and abs(dp[2]) < 1e-4:
++                break
++        c, s_ = math.cos(p[2]), math.sin(p[2])
++        d, _, _ = self.sdf_lookup(p[0] + c * lx - s_ * ly, p[1] + s_ * lx + c * ly)
++        self.last_fit = float(np.mean(np.abs(d - off) < 0.05))
++        if n_in < float(self.get_parameter('refine_min_inliers').value) * rng.size \
++                or math.hypot(p[0] - laser[0], p[1] - laser[1]) > float(self.get_parameter('refine_max_shift').value) \
++                or abs(math.remainder(p[2] - laser[2], 2 * math.pi)) > float(self.get_parameter('refine_max_rot').value):
++            self.refine_rejects += 1
++            return laser
++        return p
++
++    # scan_fit 함수는 양진우 담당
++    def scan_fit(self, laser, iters=10, gate=0.3, tol=0.05):
++        '''Align the full scan to the map from laser pose `laser` (Gauss-Newton on the SDF, gate
++        `gate` m) and return (pose, fraction of valid beams ending within `tol` m of a wall).
++        A wrong pose in a look-alike corridor rarely gets most beams onto walls at the cm level.'''
++        rng = self.refine_ranges
++        ang = self.laser_angles
++        ok = np.isfinite(rng) & (rng < 0.9 * self.MAX_RANGE_METERS) & (rng > 0.05)
++        rng, ang = rng[ok].astype(np.float64), ang[ok]
++        if rng.size < 30:
++            return np.array(laser, dtype=np.float64), 0.0
++        lx, ly = rng * np.cos(ang), rng * np.sin(ang)
++        off = float(self.get_parameter('refine_surface_offset').value)
++        p = np.array(laser, dtype=np.float64)
++        for k in range(iters):
++            c, s_ = math.cos(p[2]), math.sin(p[2])
++            X = p[0] + c * lx - s_ * ly
++            Y = p[1] + s_ * lx + c * ly
++            d, gx, gy = self.sdf_lookup(X, Y)
++            r = d - off
++            g = gate if k < iters // 2 else min(gate, 0.1)
++            inl = np.abs(r) < g
++            if inl.sum() < 20:
++                break
++            J = np.stack([gx, gy, gx * (-s_ * lx - c * ly) + gy * (c * lx - s_ * ly)], 1)[inl]
++            rr = r[inl]
++            w = np.where(np.abs(rr) < 0.03, 1.0, 0.03 / np.maximum(np.abs(rr), 1e-9))
++            H = J.T @ (J * w[:, None]) + 1e-4 * np.eye(3)
++            p += -np.linalg.solve(H, J.T @ (w * rr))
++        c, s_ = math.cos(p[2]), math.sin(p[2])
++        d, _, _ = self.sdf_lookup(p[0] + c * lx - s_ * ly, p[1] + s_ * lx + c * ly)
++        return p, float(np.mean(np.abs(d - off) < tol))
++
++    # odom_at, scan_update 함수는 양진우 담당
++    def odom_at(self, t):
++        '''EKF odom pose (x, y, unwrapped theta) at time t: interpolated between samples, or
++        extrapolated with the newest twist (at most 0.1 s) when the scan is newer than the EKF.'''
++        buf = self.odom_buf
++        if not buf:
++            return None
++        if t >= buf[-1][0]:
++            t0, x, y, th, vx, vy, wz = buf[-1]
++            dt = min(t - t0, 0.1)
++            c, s_ = np.cos(th), np.sin(th)
++            return np.array([x + (c * vx - s_ * vy) * dt, y + (s_ * vx + c * vy) * dt, th + wz * dt])
++        if t <= buf[0][0]:
++            return np.array(buf[0][1:4])
++        for i in range(len(buf) - 1, 0, -1):
++            a, b = buf[i - 1], buf[i]
++            if a[0] <= t <= b[0]:
++                f = 0.0 if b[0] <= a[0] else (t - a[0]) / (b[0] - a[0])
++                return np.array([a[1] + f * (b[1] - a[1]), a[2] + f * (b[2] - a[2]),
++                                 a[3] + f * (b[3] - a[3])])
++        return np.array(buf[-1][1:4])
++
++    def scan_update(self):
++        '''update_trigger 'scan': motion between the EKF odometry poses at consecutive scan stamps,
++        so the prediction ends exactly at the time the measurement was taken.'''
++        t = self.scan_stamp.sec + self.scan_stamp.nanosec * 1e-9
++        rate = float(self.get_parameter('max_update_rate').value)
++        if rate > 0 and self.last_update_scan_t is not None and t - self.last_update_scan_t < 0.95 / rate:
++            return
++        pose = self.odom_at(t)
++        if pose is None:
++            return
++        if self.prev_scan_odom is not None:
++            prev = self.prev_scan_odom
++            c, s_ = np.cos(-prev[2]), np.sin(-prev[2])
++            dx, dy = pose[0] - prev[0], pose[1] - prev[1]
++            self.odometry_data = np.array([c * dx - s_ * dy, s_ * dx + c * dy, pose[2] - prev[2]])
++            self.odom_initialized = True
++        self.prev_scan_odom = pose
++        self.last_update_scan_t = t
++        self.last_stamp = self.scan_stamp
++        self.update()
+ 
+     def odomCB(self, msg):
+         '''
+@@ -365,6 +625,17 @@ class ParticleFiler(Node):
+         pose = np.array([position[0], position[1], orientation])
+         self.current_speed = msg.twist.twist.linear.x
+ 
++        if self.get_parameter('update_trigger').value == 'scan':
++            t = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
++            if self.odom_buf and t <= self.odom_buf[-1][0]:
++                return
++            th = orientation
++            if self.odom_buf:   # unwrap so interpolation never crosses +-pi the long way
++                th = self.odom_buf[-1][3] + math.remainder(orientation - self.odom_buf[-1][3], 2 * math.pi)
++            tw = msg.twist.twist
++            self.odom_buf.append((t, position[0], position[1], th, tw.linear.x, tw.linear.y, tw.angular.z))
++            return
++
+         if isinstance(self.last_pose, np.ndarray):
+             # changes in x,y,theta in local coordinate system of the car
+             rot = Utils.rotation_matrix(-self.last_pose[2])
+@@ -410,6 +681,22 @@ class ParticleFiler(Node):
+         '''
+         Initialize particles in the general region of the provided pose.
+         '''
++        # 양진우 담당: with a scan available, score candidates around the pose at the next update
++        # (initialize_around_pose) instead of spreading the particles blindly. A blind 0.5 m /
++        # 0.4 rad spread leaves no particle close enough: every weight underflows to zero
++        # ("Weight sum invalid") for ~0.5 s and the car sets off on a wrong pose.
++        if self.lidar_initialized and self.map_initialized:
++            self.pending_pose = np.array([pose.position.x, pose.position.y,
++                                          Utils.quaternion_to_angle(pose.orientation)])
++            # Score only a scan taken after the request: the newest scan may still show the
++            # place the car was moved away from.
++            # Compared with scan stamps, so take the newest scan stamp, not the node clock (the
++            # two differ when the scans carry simulation or bag time).
++            st = self.scan_stamp
++            self.pending_pose_t = (st.sec + st.nanosec * 1e-9 + 0.04) if st is not None else 0.0
++            self.raceline_initialized = True     # an explicit pose replaces the raceline init
++            self.get_logger().info(f'SETTING POSE {self.pending_pose.round(2).tolist()} (scored at next scan)')
++            return
+         self.get_logger().info('SETTING POSE')
+         self.get_logger().info(str([pose.position.x, pose.position.y]))
+         self.state_lock.acquire()
+@@ -419,6 +706,133 @@ class ParticleFiler(Node):
          self.particles[:,2] = Utils.quaternion_to_angle(pose.orientation) + np.random.normal(loc=0.0,scale=0.4,size=self.MAX_PARTICLES)
          self.state_lock.release()
  
@@ -245,6 +517,43 @@ index 1b90f17..f04d359 100755
 +        self.get_logger().info(f'RACELINE INITIALIZATION: {len(cand)} candidates scored in '
 +                               f'{time.time() - t0:.2f}s, best laser pose ({b[0]:.2f}, {b[1]:.2f}, {b[2]:.2f})')
 +
++    # initialize_around_pose 함수는 양진우 담당
++    def initialize_around_pose(self, pose, obs):
++        '''
++        /initialpose with a scan: score candidates spread around the given pose (0.5 m, 0.4 rad)
++        and fill the particle set from the best ones, like initialize_along_raceline.
++        '''
++        n_cand = int(self.get_parameter('init_candidates').value) // 2
++        cand = np.zeros((0, 3))
++        for _ in range(10):
++            c = np.repeat(pose[None, :], n_cand, axis=0)
++            c[:, 0] += np.random.normal(0.0, 0.5, n_cand)
++            c[:, 1] += np.random.normal(0.0, 0.5, n_cand)
++            c[:, 2] += np.random.normal(0.0, 0.4, n_cand)
++            cand = np.vstack([cand, c[self.in_free_space(c)]])
++            if len(cand) >= n_cand:
++                break
++        if len(cand) < self.MAX_PARTICLES // 4:
++            self.get_logger().warn('pose init: given pose is not in free space, keeping the particles')
++            return
++        cand = cand[:n_cand]
++        w = self.score_poses(cand, obs)
++        top = cand[np.argsort(-w)[:self.MAX_PARTICLES // 4]]
++        jitter = np.repeat(top, 4, axis=0)
++        jitter[:, 0] += np.random.normal(0.0, 0.05, len(jitter))
++        jitter[:, 1] += np.random.normal(0.0, 0.05, len(jitter))
++        jitter[:, 2] += np.random.normal(0.0, 0.03, len(jitter))
++        jitter = jitter[self.in_free_space(jitter)]
++        pool = np.vstack([top, jitter])
++        wp = self.score_poses(pool, obs)
++        best = pool[np.argsort(-wp)[:self.MAX_PARTICLES]]
++        if len(best) < self.MAX_PARTICLES:
++            best = np.vstack([best, best[np.random.randint(0, len(best), self.MAX_PARTICLES - len(best))]])
++        self.particles = best.copy()
++        self.weights = np.ones(len(best)) / float(len(best))
++        b = best[0]
++        self.get_logger().info(f'POSE INITIALIZATION: {len(cand)} candidates, best ({b[0]:.2f}, {b[1]:.2f}, {b[2]:.2f})')
++
 +    # in_free_space 함수는 양진우 담당
 +    def in_free_space(self, states):
 +        '''True for world-frame states whose cell lies in the permissible (free) map region.'''
@@ -261,7 +570,7 @@ index 1b90f17..f04d359 100755
      def initialize_global(self):
          '''
          Spread the particle distribution over the permissible region of the state space.
-@@ -448,6 +599,9 @@ class ParticleFiler(Node):
+@@ -448,6 +862,9 @@ class ParticleFiler(Node):
          and computed ranges from RangeLibc.
          '''
          self.get_logger().info('Precomputing sensor model')
@@ -271,7 +580,7 @@ index 1b90f17..f04d359 100755
          # sensor model constants
          z_short = self.Z_SHORT
          z_max   = self.Z_MAX
-@@ -492,6 +646,82 @@ class ParticleFiler(Node):
+@@ -492,6 +909,82 @@ class ParticleFiler(Node):
          if self.RANGELIB_VAR > 0:
              self.range_method.set_sensor_model(self.sensor_model_table)
  
@@ -354,7 +663,7 @@ index 1b90f17..f04d359 100755
      def motion_model(self, proposal_dist, action):
          '''
          The motion model applies the odometry to the particle distribution. Since there the odometry
-@@ -505,6 +735,9 @@ class ParticleFiler(Node):
+@@ -505,6 +998,9 @@ class ParticleFiler(Node):
              - fixed random noise is not very realistic
              - ackermann model provides bad estimates at high speed
          '''
@@ -364,10 +673,16 @@ index 1b90f17..f04d359 100755
          # rotate the action into the coordinate space of each particle
          # t1 = time.time()
          cosines = np.cos(proposal_dist[:,2])
-@@ -519,6 +752,47 @@ class ParticleFiler(Node):
+@@ -518,6 +1014,52 @@ class ParticleFiler(Node):
+         proposal_dist[:,0] += np.random.normal(loc=0.0,scale=self.MOTION_DISPERSION_X,size=self.MAX_PARTICLES)
          proposal_dist[:,1] += np.random.normal(loc=0.0,scale=self.MOTION_DISPERSION_Y,size=self.MAX_PARTICLES)
          proposal_dist[:,2] += np.random.normal(loc=0.0,scale=self.MOTION_DISPERSION_THETA,size=self.MAX_PARTICLES)
- 
++        rel = float(self.get_parameter('motion_dispersion_lon_rel').value)
++        if rel > 0.0:
++            n = np.random.normal(0.0, rel * abs(action[0]) + 1e-9, size=self.MAX_PARTICLES)
++            proposal_dist[:, 0] += n * cosines
++            proposal_dist[:, 1] += n * sines
++
 +    # motion_model_tum 함수는 양진우 담당 (ForzaETH SynPF에서 이식)
 +    def motion_model_tum(self, proposal_dist, action):
 +        '''
@@ -408,11 +723,18 @@ index 1b90f17..f04d359 100755
 +        proposal_dist[:, 0] += trans * np.cos(heading)
 +        proposal_dist[:, 1] += trans * np.sin(heading)
 +        proposal_dist[:, 2] += rot1 + rot2
-+
+ 
      def sensor_model(self, proposal_dist, obs, weights):
          '''
-         This function computes a probablistic weight for each particle in the proposal distribution.
-@@ -691,10 +965,75 @@ class ParticleFiler(Node):
+@@ -669,6 +1211,7 @@ class ParticleFiler(Node):
+         if not np.isfinite(wsum) or wsum <= 0.0:
+             self.get_logger().warn('Weight sum invalid (nan/inf/zero). Resetting to uniform.')
+             self.weights.fill(1.0 / self.MAX_PARTICLES)
++            self.collapsed = True
+         else:
+         # (d) 작은 바닥값을 더해 디바이드바이제로/언더플로우 완화
+         #     epsilon은 파티클 수에 따라 작게 설정
+@@ -691,10 +1234,137 @@ class ParticleFiler(Node):
          # save the particles
          self.particles = proposal_distribution
      
@@ -446,6 +768,61 @@ index 1b90f17..f04d359 100755
 +        tol = float(self.get_parameter('reloc_tolerance').value)
 +        return float(np.mean(obs[valid] > exp[valid] + tol))
 +
++    # recover_collapse 함수는 양진우 담당
++    def recover_collapse(self):
++        '''All weights were zero: the odometry step left every particle off the scan. Fit the full
++        scan around the predicted laser pose with a 30 cm gate and re-seed there if it fits well.'''
++        pred = np.mean(self.particles, axis=0)
++        th = self.particles[:, 2]
++        pred[2] = math.atan2(np.mean(np.sin(th)), np.mean(np.cos(th)))
++        p, fit = self.scan_fit(pred, iters=10, gate=0.3)
++        if fit < float(self.get_parameter('reloc_min_fit').value) or math.hypot(p[0] - pred[0], p[1] - pred[1]) > 0.6:
++            self.get_logger().warn(f'collapse: scan fit {fit:.2f} around the predicted pose, left to the watchdog')
++            return
++        n = self.MAX_PARTICLES
++        self.particles = np.repeat(p[None, :], n, axis=0)
++        self.particles[:, 0] += np.random.normal(0.0, 0.03, n)
++        self.particles[:, 1] += np.random.normal(0.0, 0.03, n)
++        self.particles[:, 2] += np.random.normal(0.0, 0.02, n)
++        self.weights = np.ones(n) / float(n)
++        self.collapse_recoveries += 1
++        self.get_logger().warn(f'collapse recovered #{self.collapse_recoveries}: scan fit {fit:.2f}, '
++                               f'moved {math.hypot(p[0] - pred[0], p[1] - pred[1]):.2f} m')
++
++    # verify_hypotheses 함수는 양진우 담당
++    def verify_hypotheses(self, current):
++        '''After initialize_along_raceline (particles sorted best first): take up to
++        reloc_hypotheses distinct poses (0.5 m / 0.3 rad apart), fit each to the full scan and keep
++        the best fit. Accept it only if it fits well and clearly better than the current pose;
++        then re-seed the particles tightly around it.'''
++        k = int(self.get_parameter('reloc_hypotheses').value)
++        reps = []
++        for q in self.particles:
++            if all(math.hypot(q[0] - r[0], q[1] - r[1]) > 0.5
++                   or abs(math.remainder(q[2] - r[2], 2 * math.pi)) > 0.3 for r in reps):
++                reps.append(q)
++                if len(reps) >= k:
++                    break
++        best_p, best_f = None, -1.0
++        for q in reps:
++            pq, fq = self.scan_fit(q)
++            if fq > best_f:
++                best_p, best_f = pq, fq
++        _, cur_f = self.scan_fit(current)
++        accept = best_p is not None and best_f >= float(self.get_parameter('reloc_min_fit').value) \
++            and best_f > cur_f + 0.15
++        self.get_logger().info(f'relocalization check: {len(reps)} hypotheses, best fit {best_f:.2f}, '
++                               f'current fit {cur_f:.2f}')
++        if accept:
++            n = self.MAX_PARTICLES
++            self.particles = np.repeat(best_p[None, :], n, axis=0)
++            self.particles[:, 0] += np.random.normal(0.0, 0.03, n)
++            self.particles[:, 1] += np.random.normal(0.0, 0.03, n)
++            self.particles[:, 2] += np.random.normal(0.0, 0.02, n)
++            self.weights = np.ones(n) / float(n)
++            return True, best_p
++        return False, current
++
 +    # watchdog 함수는 양진우 담당
 +    def watchdog(self, obs):
 +        '''
@@ -458,7 +835,9 @@ index 1b90f17..f04d359 100755
 +        laser[2] = np.arctan2(np.dot(np.sin(th), self.weights), np.dot(np.cos(th), self.weights))
 +        self.see_through = self.see_through_ratio(laser, obs)
 +        self.health_pub.publish(Float32(data=self.see_through))
-+        if self.see_through > float(self.get_parameter('reloc_ratio').value):
++        poor_fit = self.last_fit is not None and \
++            self.last_fit < float(self.get_parameter('reloc_fit_trigger').value)
++        if self.see_through > float(self.get_parameter('reloc_ratio').value) or poor_fit:
 +            self.bad_updates += 1
 +        else:
 +            self.bad_updates = 0
@@ -473,9 +852,14 @@ index 1b90f17..f04d359 100755
 +        old_score = self.score_poses(laser.reshape(1, 3), obs)[0]
 +        self.initialize_along_raceline(self.raceline_wpnts, obs)
 +        new = self.particles[0]
++        if self.get_parameter('reloc_verify').value and self.refine_ranges is not None:
++            accept, new = self.verify_hypotheses(laser)
++        else:
++            new_ratio = self.see_through_ratio(new, obs)
++            new_score = self.score_poses(new.reshape(1, 3), obs)[0]
++            accept = new_ratio < 0.5 * self.see_through and new_score > old_score
 +        new_ratio = self.see_through_ratio(new, obs)
-+        new_score = self.score_poses(new.reshape(1, 3), obs)[0]
-+        if new_ratio < 0.5 * self.see_through and new_score > old_score:
++        if accept:
 +            self.reloc_count += 1
 +            self.bad_updates = 0
 +            self.get_logger().warn(
@@ -490,7 +874,7 @@ index 1b90f17..f04d359 100755
      def update(self):
          '''
          Apply the MCL function to update particle filter state. 
-@@ -702,6 +1041,11 @@ class ParticleFiler(Node):
+@@ -702,6 +1372,11 @@ class ParticleFiler(Node):
          Ensures the state is correctly initialized, and acquires the state lock before proceeding.
          '''
          if self.lidar_initialized and self.odom_initialized and self.map_initialized:
@@ -502,7 +886,7 @@ index 1b90f17..f04d359 100755
              if self.state_lock.locked():
                  self.get_logger().info('Concurrency error avoided')
              else:
-@@ -711,12 +1055,27 @@ class ParticleFiler(Node):
+@@ -711,14 +1386,51 @@ class ParticleFiler(Node):
  
                  t1 = time.time()
                  observation = np.copy(self.downsampled_ranges).astype(np.float32)
@@ -511,6 +895,13 @@ index 1b90f17..f04d359 100755
 +                    self.raceline_wpnts = self.pending_raceline
 +                    self.pending_raceline = None
 +                    self.raceline_initialized = True
++                if self.pending_pose is not None:
++                    scan_t = self.scan_stamp.sec + self.scan_stamp.nanosec * 1e-9 if self.scan_stamp else 0.0
++                    if scan_t <= self.pending_pose_t:
++                        self.state_lock.release()
++                        return                       # wait for a scan from after the move
++                    self.initialize_around_pose(self.pending_pose, np.copy(observation))
++                    self.pending_pose = None
                  action = np.copy(self.odometry_data)
 +                # Stamp the estimate with the time it describes, not the time the update ends.
 +                # The scan decides where the particles end up, and scans (~100 Hz) are usually
@@ -524,12 +915,29 @@ index 1b90f17..f04d359 100755
                  # run the MCL update algorithm
                  self.MCL(action, observation)
  
++                if self.collapsed:
++                    self.collapsed = False
++                    if self.get_parameter('collapse_recover').value and self.refine_ranges is not None:
++                        self.recover_collapse()
++
 +                if self.get_parameter('relocalize').value:
 +                    self.watchdog(observation)
 +
                  # compute the expected value of the robot pose
                  self.inferred_pose = self.expected_pose()
++                if self.get_parameter('refine').value and self.refine_ranges is not None:
++                    self.inferred_pose = self.refine_pose(self.inferred_pose)
++                    if self.last_fit is not None:
++                        self.fit_log.append(self.last_fit)
++                    if self.iters % 1500 == 0:
++                        f = np.array(self.fit_log[-1500:]) if self.fit_log else np.zeros(1)
++                        self.get_logger().info(f'refine: {self.refine_rejects} of {self.iters} updates rejected, '
++                                               f'scan fit min {f.min():.2f} p5 {np.percentile(f, 5):.2f} '
++                                               f'median {np.median(f):.2f}')
++                        self.fit_log = []
                  # laser to base_link
+                 self.inferred_pose[0] = self.inferred_pose[0] - 0.27 * np.cos(self.inferred_pose[2])
+                 self.inferred_pose[1] = self.inferred_pose[1] - 0.27 * np.sin(self.inferred_pose[2])
 diff --git a/stack_master/launch/base_system_launch.xml b/stack_master/launch/base_system_launch.xml
 index 015c941..7d5bcc2 100755
 --- a/stack_master/launch/base_system_launch.xml
@@ -692,10 +1100,10 @@ index ed87875..ac25989 100755
  )
 diff --git a/state_estimation/state_estimation/drive_model_odom.py b/state_estimation/state_estimation/drive_model_odom.py
 new file mode 100644
-index 0000000..7520cef
+index 0000000..c66a0f0
 --- /dev/null
 +++ b/state_estimation/state_estimation/drive_model_odom.py
-@@ -0,0 +1,202 @@
+@@ -0,0 +1,231 @@
 +"""
 +Wheel-odometry replacement from the drive command (no /car_state/odom_GT).
 +
@@ -725,7 +1133,7 @@ index 0000000..7520cef
 +import rclpy
 +import yaml
 +from ackermann_msgs.msg import AckermannDriveStamped
-+from geometry_msgs.msg import PoseStamped
++from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
 +from nav_msgs.msg import Odometry
 +from rclpy.node import Node
 +from sensor_msgs.msg import Imu
@@ -781,6 +1189,12 @@ index 0000000..7520cef
 +        self.gain = dp('gain', 0.05)
 +        self.decay = dp('decay', 2.0)
 +        sigma = dp('sigma', 0.02)
++        # A localization pose that moves faster than this between two updates is a jump (relocalization
++        # or a manual reset), not driving: the LiDAR check restarts its window after it instead of
++        # reading the jump as speed (it pulled the model by up to 6 m/s and the filter lost the car again).
++        self.jump_speed = dp('jump_speed', 15.0)
++        self.jump_yaw_rate = dp('jump_yaw_rate', 8.0)
++        self.reset_on_initialpose = dp('reset_on_initialpose', True)
 +        drive_topic = dp('drive_topic', '/drive')
 +        imu_topic = dp('imu_topic', '/vesc/sensors/imu/raw')
 +        pose_topic = dp('pose_topic', '/pf/viz/inferred_pose')
@@ -804,7 +1218,19 @@ index 0000000..7520cef
 +        self.create_subscription(AckermannDriveStamped, drive_topic, self.drive_cb, 10)
 +        self.create_subscription(Imu, imu_topic, self.imu_cb, 20)
 +        self.create_subscription(PoseStamped, pose_topic, self.pose_cb, 20)
++        # A reset (/initialpose: the operator puts the car back, the simulator restarts it at rest)
++        # would otherwise leave the model running at the old speed.
++        self.create_subscription(PoseWithCovarianceStamped, '/initialpose', self.reset_cb, 1)
 +        self.get_logger().info(f'speed model {p}; LiDAR check window {self.window} s, deadband {self.deadband} m/s')
++
++    def reset_cb(self, _):
++        if not self.reset_on_initialpose:
++            return
++        self.v = 0.0
++        self.c = 0.0
++        self.hist.clear()
++        self.poses.clear()
++        self.get_logger().info('car reset (/initialpose): speed set to 0')
 +
 +    def drive_cb(self, m):
 +        self.cmd = float(m.drive.speed)
@@ -849,7 +1275,16 @@ index 0000000..7520cef
 +        if self.poses and t <= self.poses[-1][0]:
 +            return
 +        p = m.pose.position
-+        self.poses.append((t, p.x, p.y, yaw_of(m.pose.orientation)))
++        yaw = yaw_of(m.pose.orientation)
++        if self.poses:
++            q = self.poses[-1]
++            dt = max(t - q[0], 1e-3)
++            if math.hypot(p.x - q[1], p.y - q[2]) / dt > self.jump_speed or \
++                    abs(math.atan2(math.sin(yaw - q[3]), math.cos(yaw - q[3]))) / dt > self.jump_yaw_rate:
++                self.poses.clear()
++                self.jumps = getattr(self, 'jumps', 0) + 1
++                self.get_logger().info(f'localization jump #{self.jumps}: LiDAR check window restarted')
++        self.poses.append((t, p.x, p.y, yaw))
 +        p0 = None
 +        for q in reversed(self.poses):
 +            if t - q[0] >= self.window:
@@ -881,6 +1316,8 @@ index 0000000..7520cef
 +        if abs(e) > self.deadband:
 +            step = self.gain * math.copysign(abs(e) - self.deadband, e)
 +            self.c += step
++            # never let the correction push the speed past what the car can do
++            self.c = max(-abs(self.v) - 0.5, min(self.c, self.model.v_max - self.v))
 +            self.corrections += 1
 +            if self.corrections % 50 == 1:
 +                self.get_logger().warn(f'model speed off by {e:+.2f} m/s from the LiDAR over {T:.2f} s '
