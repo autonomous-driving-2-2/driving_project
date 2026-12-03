@@ -34,9 +34,11 @@ git clone https://github.com/jimin1203/misys-forza-2026.git race_stack
 
 `race_stack`은 별도 저장소라서 변경은 패치로 공유합니다. 컨트롤러는 `patches/controller_mppi.patch`,
 측위(파티클 필터·EKF·위치 재발행)는 `patches/pf_localization.patch`입니다.
-패치 기준은 `race_stack` 커밋 `bfba899`입니다. PNG 지도 로딩을 위해 `libpng-dev`가 필요합니다.
+패치 기준은 `race_stack` 커밋 `bfba899`입니다. PNG 지도 로딩을 위해 `libpng-dev`가 필요하고,
+스캔-지도 정합 보정이 지도 거리장을 만들 때 `scipy`를 씁니다(없으면 파티클 필터가 시작하지 못합니다).
 
 ```bash
+sudo apt install -y libpng-dev python3-scipy
 cd ~/forza_ws
 git -C race_stack apply --check ../patches/controller_mppi.patch ../patches/pf_localization.patch
 git -C race_stack apply ../patches/controller_mppi.patch ../patches/pf_localization.patch
@@ -53,6 +55,7 @@ colcon build --packages-select particle_filter frenet_odom_republisher state_est
 ```bash
 cd ~/forza_ws/race_stack
 git checkout bfba899 -- particle_filter utilities/nodes/frenet_odom_republisher state_estimation stack_master/launch/base_system_launch.xml
+sudo apt install -y python3-scipy                            # 새 패치가 쓰는 라이브러리
 rm -f state_estimation/state_estimation/drive_model_odom.py   # 패치가 새로 만드는 파일
 git apply ../patches/pf_localization.patch
 colcon build --packages-select particle_filter frenet_odom_republisher state_estimation stack_master
