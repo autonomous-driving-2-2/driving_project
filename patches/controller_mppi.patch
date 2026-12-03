@@ -184,10 +184,10 @@ index 0000000..7bbd226
 +}  // namespace tracking
 diff --git a/controller_cpp/include/mppi_tracker.hpp b/controller_cpp/include/mppi_tracker.hpp
 new file mode 100644
-index 0000000..552f0a8
+index 0000000..1e0ec30
 --- /dev/null
 +++ b/controller_cpp/include/mppi_tracker.hpp
-@@ -0,0 +1,703 @@
+@@ -0,0 +1,710 @@
 +#pragma once
 +#include <algorithm>
 +#include <array>
@@ -224,7 +224,8 @@ index 0000000..552f0a8
 +  double seed_blend{0.2};
 +  double lat_penalty_ratio{1.0};
 +  double speed_preview{0.0};
-+  double clearance_per_speed{0.0}; // extra rollout clearance per m/s [s]   // accel cap uses the profile speed this many seconds ahead (0 = off) // lateral-acceleration penalty starts at this x lateral_acceleration
++  double clearance_per_speed{0.0};
++  double steer_noise_wide{-1.0}, wide_fraction{0.3}; // mixed steering noise (off when <0) // extra rollout clearance per m/s [s]   // accel cap uses the profile speed this many seconds ahead (0 = off) // lateral-acceleration penalty starts at this x lateral_acceleration
 +  double ext_hold{0.3}, ext_blend{1.0}; int ext_candidates{5}; // external proposal
 +  double protection_tolerance{0.15}, protection_gain{2.5}; // speed cap vs distance from the reference      // share of the tracking proposal in the warm start // proportional speed gain of the tracking proposal [1/s]
 +  double acceleration_weight{0.1}; // MPPI cost per (m/s^2)^2 of commanded acceleration // accelerating: cap the reached speed, not the servo target // steer speed cap from the single-track steady turn
@@ -402,6 +403,12 @@ index 0000000..552f0a8
 +      double state_clearance=initial_clearance;
 +      double total=0.0;
 +      Control previous_noise{};
++      // Mixed sampling (same every tick, no switching): the last
++      // wide_fraction of samples use a wider steering noise, so sharp
++      // turns (hairpin) stay represented while most samples stay narrow
++      // and fast.
++      const double sn=(p_.steer_noise_wide>0 && k>=static_cast<int>(p_.samples*(1.0-p_.wide_fraction)))
++                      ? p_.steer_noise_wide : p_.steer_noise;
 +      constexpr double correlation=0.8;
 +      const double innovation_scale=std::sqrt(1.0-correlation*correlation);
 +      for (int t=0;t<p_.horizon;++t) {
@@ -409,7 +416,7 @@ index 0000000..552f0a8
 +        const double ea=k==0 ? 0.0 : correlation*previous_noise.acceleration+
 +                                                   scale*noise_a[k*p_.horizon+t]*p_.acceleration_noise;
 +        const double es=k==0 ? 0.0 : correlation*previous_noise.steer+
-+                                                   scale*noise_s[k*p_.horizon+t]*p_.steer_noise;
++                                                   scale*noise_s[k*p_.horizon+t]*sn;
 +        controls[k][t]={std::clamp(nominal_[t].acceleration+ea,-p_.braking,std::max(p_.acceleration,p_.straight_acceleration)),
 +                        std::clamp(nominal_[t].steer+es,-p_.max_steer,p_.max_steer)};
 +        // Deterministic braking/turning candidates keep the proposal diverse
@@ -460,7 +467,7 @@ index 0000000..552f0a8
 +          ((nominal_[t].acceleration-correlation*prior.acceleration)*
 +           (ea-correlation*previous_noise.acceleration)/std::pow(scale*p_.acceleration_noise,2)
 +           +(nominal_[t].steer-correlation*prior.steer)*
-+           (es-correlation*previous_noise.steer)/std::pow(scale*p_.steer_noise,2));
++           (es-correlation*previous_noise.steer)/std::pow(scale*sn,2));
 +        previous_noise={ea,es};
 +        state=next;
 +      }
@@ -1438,10 +1445,10 @@ index 0000000..9dc227f
 +}  // namespace tracking
 diff --git a/controller_cpp/launch/mppi_controller_launch.xml b/controller_cpp/launch/mppi_controller_launch.xml
 new file mode 100644
-index 0000000..6a2e7fb
+index 0000000..0f40ed9
 --- /dev/null
 +++ b/controller_cpp/launch/mppi_controller_launch.xml
-@@ -0,0 +1,168 @@
+@@ -0,0 +1,172 @@
 +<launch>
 +  <arg name="max_speed" default="8.5"/>
 +  <arg name="map_name" default="berlin"/>
@@ -1486,6 +1493,8 @@ index 0000000..6a2e7fb
 +  <arg name="lat_penalty_ratio" default="1.0"/>
 +  <arg name="speed_preview" default="0.0"/>
 +  <arg name="clearance_per_speed" default="0.0"/>
++  <arg name="steer_noise_wide" default="-1.0"/>
++  <arg name="wide_fraction" default="0.3"/>
 +  <arg name="open_relax" default="false"/>
 +  <arg name="curve_relax" default="false"/>
 +  <arg name="curve_threshold" default="0.5"/>
@@ -1576,6 +1585,8 @@ index 0000000..6a2e7fb
 +    <param name="lat_penalty_ratio" value="$(var lat_penalty_ratio)"/>
 +    <param name="speed_preview" value="$(var speed_preview)"/>
 +    <param name="clearance_per_speed" value="$(var clearance_per_speed)"/>
++    <param name="steer_noise_wide" value="$(var steer_noise_wide)"/>
++    <param name="wide_fraction" value="$(var wide_fraction)"/>
 +    <param name="open_relax" value="$(var open_relax)"/>
 +    <param name="curve_relax" value="$(var curve_relax)"/>
 +    <param name="curve_threshold" value="$(var curve_threshold)"/>
@@ -1624,10 +1635,10 @@ index 0f5db12..ff17a8a 100755
    <depend>nav_msgs</depend>
 diff --git a/controller_cpp/src/mppi_controller_node.cpp b/controller_cpp/src/mppi_controller_node.cpp
 new file mode 100644
-index 0000000..1b2af48
+index 0000000..b3919fd
 --- /dev/null
 +++ b/controller_cpp/src/mppi_controller_node.cpp
-@@ -0,0 +1,739 @@
+@@ -0,0 +1,741 @@
 +#include "mppi_tracker.hpp"
 +#include "raceline_avoider.hpp"
 +#include "hybrid_astar.hpp"
@@ -1725,6 +1736,8 @@ index 0000000..1b2af48
 +    settings_.lat_penalty_ratio=declare_parameter("lat_penalty_ratio",1.0);
 +    settings_.speed_preview=declare_parameter("speed_preview",0.0);
 +    settings_.clearance_per_speed=declare_parameter("clearance_per_speed",0.0);
++    settings_.steer_noise_wide=declare_parameter("steer_noise_wide",-1.0);
++    settings_.wide_fraction=declare_parameter("wide_fraction",0.3);
 +    open_relax_=declare_parameter("open_relax",false);
 +    curve_relax_=declare_parameter("curve_relax",false);
 +    curve_threshold_=declare_parameter("curve_threshold",0.5);
