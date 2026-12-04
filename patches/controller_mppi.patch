@@ -900,10 +900,10 @@ index 0000000..1e0ec30
 +}
 diff --git a/controller_cpp/include/raceline_avoider.hpp b/controller_cpp/include/raceline_avoider.hpp
 new file mode 100644
-index 0000000..9dc227f
+index 0000000..dd7ace9
 --- /dev/null
 +++ b/controller_cpp/include/raceline_avoider.hpp
-@@ -0,0 +1,539 @@
+@@ -0,0 +1,552 @@
 +#pragma once
 +// Raceline-relative lateral-offset search (dynamic programming over stations).
 +//
@@ -939,7 +939,8 @@ index 0000000..9dc227f
 +  double soft_clearance{0.50};  // preferred capsule clearance [m]
 +  double wall_soft_clearance{-1.0};
 +  double anchor_tolerance{0.0};   // >0: start the plan from the previous plan within this of the car // preferred clearance to map walls (<0: same as soft_clearance)
-+  double tight_curve_speed{0.0}, tight_curve_margin{0.25}; // >0: speed cap where driven curvature is within margin of the bound
++  double tight_curve_speed{0.0}, tight_curve_margin{0.25};
++  double tight_kappa{0.0}, tight_speed{1.6}, tight_ahead{0.0}; // speed cap where |raceline curvature| > tight_kappa (0 = off) // >0: speed cap where driven curvature is within margin of the bound
 +  double w_hidden{20.0};        // narrow AND not yet visible: may be a dead end
 +  double max_curvature{1.2};    // path curvature bound from lateral motion [1/m]
 +  double w_curvature{0.5};
@@ -1346,6 +1347,18 @@ index 0000000..9dc227f
 +      // detour entered at 4.5 m/s in a tight corner lost its only escape
 +      // within 0.2 s (seed 23); slowing for the bend keeps it followable.
 +      double v_curv = p_.max_speed;
++      // Very tight raceline bends (the hairpin): an obstacle there is seen
++      // only 2-3 m ahead, and the passable side is a few-cm squeeze. Slow
++      // enough there that the plan can still switch sides after seeing it
++      // (core hairpin seeds: 0 stalls at 0.4x speed with the relaxed DP).
++      if (p_.tight_kappa > 0) {
++        // Look tight_ahead metres down the raceline: be slow already where
++        // an obstacle in the bend first comes into view (2-3 m before it).
++        const int na = static_cast<int>(std::round(p_.tight_ahead/p_.station));
++        bool tight = false;
++        for (int q = k; q <= std::min(N, k + na) && !tight; ++q) tight = std::abs(kappa_rl[q]) > p_.tight_kappa;
++        if (tight) v_curv = std::min(v_curv, p_.tight_speed);
++      }
 +      // Near the curvature bound the route is pinned (no slack left), so a
 +      // few cm of tracking lag make the next plan infeasible (seed 320
 +      // hairpin). Enter such stations slowly so the car stays on the plan.
@@ -1445,10 +1458,10 @@ index 0000000..9dc227f
 +}  // namespace tracking
 diff --git a/controller_cpp/launch/mppi_controller_launch.xml b/controller_cpp/launch/mppi_controller_launch.xml
 new file mode 100644
-index 0000000..0f40ed9
+index 0000000..4f0b8c9
 --- /dev/null
 +++ b/controller_cpp/launch/mppi_controller_launch.xml
-@@ -0,0 +1,172 @@
+@@ -0,0 +1,180 @@
 +<launch>
 +  <arg name="max_speed" default="8.5"/>
 +  <arg name="map_name" default="berlin"/>
@@ -1470,6 +1483,7 @@ index 0000000..0f40ed9
 +  <arg name="late_gain" default="6.0"/>
 +  <arg name="late_distance" default="2.0"/>
 +  <arg name="w_unknown" default="0.0"/>
++  <arg name="w_hidden" default="20.0"/>
 +  <arg name="rect_footprint" default="false"/>
 +  <arg name="precision_mode" default="true"/>
 +  <arg name="soft_obstacles_only" default="false"/>
@@ -1484,6 +1498,9 @@ index 0000000..0f40ed9
 +  <arg name="hold_on_last_plan" default="false"/>
 +  <arg name="avoid_max_curvature" default="1.2"/>
 +  <arg name="tight_curve_speed" default="0.0"/>
++  <arg name="tight_kappa" default="0.0"/>
++  <arg name="tight_speed" default="1.6"/>
++  <arg name="tight_ahead" default="0.0"/>
 +  <arg name="command_delay" default="0.0"/>
 +  <arg name="astar_fallback" default="false"/>
 +  <arg name="astar_trigger" default="6.0"/>
@@ -1562,6 +1579,7 @@ index 0000000..0f40ed9
 +    <param name="late_gain" value="$(var late_gain)"/>
 +    <param name="late_distance" value="$(var late_distance)"/>
 +    <param name="w_unknown" value="$(var w_unknown)"/>
++    <param name="w_hidden" value="$(var w_hidden)"/>
 +    <param name="rect_footprint" value="$(var rect_footprint)"/>
 +    <param name="precision_mode" value="$(var precision_mode)"/>
 +    <param name="soft_obstacles_only" value="$(var soft_obstacles_only)"/>
@@ -1576,6 +1594,9 @@ index 0000000..0f40ed9
 +    <param name="hold_on_last_plan" value="$(var hold_on_last_plan)"/>
 +    <param name="avoid_max_curvature" value="$(var avoid_max_curvature)"/>
 +    <param name="tight_curve_speed" value="$(var tight_curve_speed)"/>
++    <param name="tight_kappa" value="$(var tight_kappa)"/>
++    <param name="tight_speed" value="$(var tight_speed)"/>
++    <param name="tight_ahead" value="$(var tight_ahead)"/>
 +    <param name="command_delay" value="$(var command_delay)"/>
 +    <param name="astar_fallback" value="$(var astar_fallback)"/>
 +    <param name="astar_trigger" value="$(var astar_trigger)"/>
@@ -1635,10 +1656,10 @@ index 0f5db12..ff17a8a 100755
    <depend>nav_msgs</depend>
 diff --git a/controller_cpp/src/mppi_controller_node.cpp b/controller_cpp/src/mppi_controller_node.cpp
 new file mode 100644
-index 0000000..b3919fd
+index 0000000..2115f73
 --- /dev/null
 +++ b/controller_cpp/src/mppi_controller_node.cpp
-@@ -0,0 +1,741 @@
+@@ -0,0 +1,753 @@
 +#include "mppi_tracker.hpp"
 +#include "raceline_avoider.hpp"
 +#include "hybrid_astar.hpp"
@@ -1718,6 +1739,7 @@ index 0000000..b3919fd
 +    avoider_settings_.commit_offset=declare_parameter("commit_offset",0.10);
 +    avoider_settings_.w_previous_open=declare_parameter("w_previous_open",3.0);
 +    avoider_settings_.w_unknown=declare_parameter("w_unknown",0.0);
++    avoider_settings_.w_hidden=declare_parameter("w_hidden",20.0);
 +    avoider_settings_.soft_obstacles_only=declare_parameter("soft_obstacles_only",false);
 +    avoider_settings_.wall_soft_clearance=declare_parameter("wall_soft_clearance",-1.0);
 +    avoider_settings_.anchor_tolerance=declare_parameter("anchor_tolerance",0.0);
@@ -1726,6 +1748,9 @@ index 0000000..b3919fd
 +    // DP path curvature bound [1/m]. The car's own limit is tan(0.4189)/0.3302 = 1.35.
 +    avoider_settings_.max_curvature=declare_parameter("avoid_max_curvature",1.2);
 +    avoider_settings_.tight_curve_speed=declare_parameter("tight_curve_speed",0.0);
++    avoider_settings_.tight_kappa=declare_parameter("tight_kappa",0.0);
++    avoider_settings_.tight_speed=declare_parameter("tight_speed",1.6);
++    avoider_settings_.tight_ahead=declare_parameter("tight_ahead",0.0);
 +    command_delay_=declare_parameter("command_delay",0.0);
 +    settings_.profile_lag=declare_parameter("profile_lag",0.15);
 +    settings_.dynamic_steer_cap=declare_parameter("dynamic_steer_cap",false);
@@ -2218,11 +2243,19 @@ index 0000000..b3919fd
 +      marker.points.push_back(point);
 +    }
 +    prediction_->publish(marker);
++    std::string plan_d;
++    if (use_raceline_ && avoider_->ready() && plan.path.size()>2) {
++      const double sr=avoider_->locate_s(state.x,state.y);
++      for (size_t i=4;i<plan.path.size() && i<=24;i+=4) {
++        double ss,dd,pp; avoider_->locate(plan.path[i].x,plan.path[i].y,sr,ss,dd,pp);
++        char b[24]; std::snprintf(b,sizeof b,"%+.2f,",dd); plan_d+=b;
++      }
++    }
 +    RCLCPP_INFO_THROTTLE(get_logger(),*get_clock(),log_period_ms_,
-+      "[MPPI_CONTROL] gap=%.3f mode=%s actual=%.3f command=%.3f steer=%.3f compute_ms=%.2f feasible=%d safe_samples=%d clearance=%.3f offset=%.2f visible=%.1f ref=%.2f p1=%.2f p3=%.2f trk=%.2f str=%.2f x=%.2f y=%.2f",
++      "[MPPI_CONTROL] gap=%.3f mode=%s actual=%.3f command=%.3f steer=%.3f compute_ms=%.2f feasible=%d safe_samples=%d clearance=%.3f offset=%.2f visible=%.1f ref=%.2f p1=%.2f p3=%.2f trk=%.2f str=%.2f x=%.2f y=%.2f dpl=%s nob=%zu",
 +      stamp_gap_,mode,speed_,valid ? result.speed : 0.0,last_steer_,milliseconds,valid,result.feasible_samples,result.clearance,
 +      plan.max_offset,plan.visible,result.geometry_speed,
-+      plan.path.size()>4 ? plan.path[4].speed : 0.0, plan.path.size()>12 ? plan.path[12].speed : 0.0,result.tracking_speed,result.steering_speed,state.x,state.y);
++      plan.path.size()>4 ? plan.path[4].speed : 0.0, plan.path.size()>12 ? plan.path[12].speed : 0.0,result.tracking_speed,result.steering_speed,state.x,state.y,plan_d.c_str(),obstacles_.size());
 +  }
 +  // Static obstacles leave the lidar FOV (+-135 deg, mounted 0.27 m ahead)
 +  // when they are beside the rear half of the car. Remember non-wall scan
