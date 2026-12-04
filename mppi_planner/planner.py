@@ -10,7 +10,7 @@ import yaml
 
 from environment import World, cost_ctx, model_inputs, stack_obs
 from model import PolarPathPolicy
-from mppi_sampling import FEATURES, PathCost, polar_to_xy, sample_and_average
+from mppi_sampling import FEATURES, PathCost, polar_to_xy, sample_and_average, segment_point_dist
 from pure_pursuit import PPParams, PurePursuit
 
 ROOT = Path(__file__).resolve().parent
@@ -27,6 +27,15 @@ class Planner:
         self.mode = mode           # "mppi": K개 가중평균, "mean": 정책 평균만
         self.gen = torch.Generator().manual_seed(seed)
         self.last = None
+        self.v_shift = 0.0         # 샘플을 뽑는 중심 속도만 +v_shift (경로 모양·분산·비용은 그대로, 0 = 끔)
+        # v_shift_mode: const = 항상 v_shift, clear = 모델 평균 경로가 지금 라이다로 처음 막히는 거리 d 로
+        #   v_shift × clip((d − clear_d0) / (clear_d1 − clear_d0), 0, 1)   (mppi_base_planner evaluate 의 shift_clear 와 같음)
+        self.v_shift_mode, self.clear_d0, self.clear_d1, self.clear_r = "const", 2.0, 4.0, None
+        # obs_only: 막힘 판정에 빔이 이어진 라이다 덩어리 중 양 끝 거리 < small_ext 인 것만 (벽 무시). 지금 스캔만 씀, 저장 없음
+        self.obs_only, self.small_ext = False, 0.8
+        # obs_vcap = (v_obs, a, margin): 레이스라인 앞쪽 점이 라이다 점 obs_r 안에 처음 닿는 거리 d 로
+        #   출력 속도 ≤ √(v_obs² + 2a·max(0, d − margin))
+        self.obs_vcap, self.obs_r = None, 0.35
 
     @torch.no_grad()
     def plan(self, obs: dict):
@@ -38,6 +47,9 @@ class Planner:
             path, samples, w = mean, None, None
         else:
             ctx = cost_ctx(b)
+            if self.v_shift:
+                f = self.clear_factor(mean, ctx) if self.v_shift_mode == "clear" else 1.0
+                mean = torch.stack([mean[..., 0], mean[..., 1] + self.v_shift * f], -1)
             path, samples, costs, w = sample_and_average(mean, var, self.K, ctx, self.cost,
                                                          self.log_lam.exp(), generator=self.gen, noise=self.noise)
             if self.selector is not None:
@@ -45,7 +57,46 @@ class Planner:
         self.last = {"mean": mean[0], "samples": None if samples is None else samples[0],
                      "weights": None if w is None else w[0]}
         th, v = path[0, :, 0], path[0, :, 1]
+        if self.obs_vcap is not None and self.mode != "mean":
+            v_obs, a_obs, m_obs = self.obs_vcap
+            d = float(self.raceline_block(ctx)[0])
+            if d < 1e8:
+                v = torch.clamp(v, max=math.sqrt(v_obs ** 2 + 2 * a_obs * max(0.0, d - m_obs)))
         return polar_to_xy(th, self.cost.radii).numpy(), v.numpy()
+
+    def lidar_points(self, ctx):
+        sc = ctx["scan"]; ba = self.cost.beam_angles
+        lid = torch.stack([sc * torch.cos(ba), sc * torch.sin(ba)], -1)            # (B, N, 2)
+        if not self.obs_only:
+            return lid
+        from gap_select import cluster_labels
+        lab, ncl = cluster_labels(sc, 8.0, 0.3)
+        keep = torch.zeros_like(sc, dtype=torch.bool)
+        for b in range(sc.shape[0]):
+            for c in range(int(ncl[b])):
+                idx = (lab[b] == c).nonzero()[:, 0]
+                if len(idx) and float((lid[b, idx[0]] - lid[b, idx[-1]]).norm()) < self.small_ext:
+                    keep[b, idx] = True
+        return torch.where(keep[..., None], lid, torch.full_like(lid, 1e3))
+
+    def clear_factor(self, mean, ctx):
+        pts = polar_to_xy(mean[..., 0], self.cost.radii)                            # (B, n, 2)
+        verts = torch.cat([pts.new_zeros(pts.shape[0], 1, 2), pts], 1)
+        clr = segment_point_dist(verts[:, None, :-1], verts[:, None, 1:], self.lidar_points(ctx))[:, 0]   # (B, n)
+        blocked = clr < (self.cost.collision_margin if self.clear_r is None else self.clear_r)
+        r = self.cost.radii
+        d = torch.where(blocked.any(-1), r[blocked.float().argmax(-1)], r.new_full((pts.shape[0],), 1e9))
+        return ((d - self.clear_d0) / (self.clear_d1 - self.clear_d0)).clamp(0.0, 1.0)[:, None]
+
+    def raceline_block(self, ctx):
+        rl = ctx["raceline"][..., :2]
+        dmin = torch.cdist(rl, self.lidar_points(ctx)).min(-1).values               # (B, k)
+        ahead = rl[..., 0] > 0.0
+        seg = torch.cat([rl[:, :1].norm(dim=-1), (rl[:, 1:] - rl[:, :-1]).norm(dim=-1)], 1)
+        s_along = torch.where(ahead, seg, torch.zeros_like(seg)).cumsum(1)
+        blocked = ahead & (dmin < self.obs_r)
+        return torch.where(blocked.any(1), s_along.gather(1, blocked.float().argmax(1, keepdim=True))[:, 0],
+                           s_along.new_full((rl.shape[0],), 1e9))
 
 
 def act(planner: Planner, pp: PurePursuit, obs: dict):
@@ -81,7 +132,7 @@ def load(config: str | Path = ROOT / "config.yaml", checkpoint: str | Path = ROO
     world = World(cfg["sim"], cfg["track"], k_raceline=pc["k_raceline"], rl_spacing=pc["rl_spacing"],
                   rl_start=pc["rl_start"])
     radii = ring_radii(pc)
-    model = PolarPathPolicy(n_rings=len(radii), k_raceline=pc["k_raceline"], theta_max=pc["theta_max"],
+    model = PolarPathPolicy(n_rings=len(radii), k_raceline=pc["k_raceline"], theta_max=pc["theta_max"], use_acc=pc.get("use_acc", True), use_vel=pc.get("use_vel", True),
                             v_max=pc["v_max"])
     # 장애물 항(obstacle_lat/obstacle_speed/obstacle_depth)은 제거됨 → 예전 설정에 키가 남아 있어도 무시
     params = {k: v for k, v in cc.get("params", {}).items() if k not in REMOVED_COST_PARAMS}

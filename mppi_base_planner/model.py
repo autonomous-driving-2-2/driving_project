@@ -35,12 +35,14 @@ class LidarEncoder(nn.Module):
 class PolarPathPolicy(nn.Module):
     def __init__(self, n_rings: int, k_raceline: int, n_beams: int = 90, n_hist: int = 3,
                  z_dim: int = 64, hidden: int = 256, theta_max: float = torch.pi / 2, v_max: float = 10.0,
-                 log_std_min: float = -5.0, log_std_max: float = 1.0):
+                 log_std_min: float = -5.0, log_std_max: float = 1.0, use_acc: bool = True, use_vel: bool = True):
         super().__init__()
+        self.use_acc = use_acc   # False: 가속도 (ax, ay) 입력 안 씀 (예전 체크포인트는 True)
+        self.use_vel = use_vel   # False: 속도 (vx, vy) 입력 안 씀
         self.n_rings, self.k_raceline, self.n_hist = n_rings, k_raceline, n_hist
         self.theta_max, self.v_max = theta_max, v_max
         self.log_std_min, self.log_std_max = log_std_min, log_std_max
-        self.x_dim = 4 + 2 * n_hist + 3 * k_raceline #4 = ego vx, vy, ax, ay; 2*n_hist = last n_hist speed/steer commands; 3*k_raceline = k raceline points (x, y, v) in ego frame
+        self.x_dim = 2 * use_vel + 2 * use_acc + 2 * n_hist + 3 * k_raceline #4 = ego vx, vy, ax, ay (use_acc False 면 2 = vx, vy); 2*n_hist = last n_hist speed/steer commands; 3*k_raceline = k raceline points (x, y, v) in ego frame
         self.encoder = LidarEncoder(n_beams, z_dim)
         self.mlp = nn.Sequential(
             nn.Linear(z_dim + self.x_dim, hidden), nn.ReLU(),
@@ -53,7 +55,8 @@ class PolarPathPolicy(nn.Module):
                 raceline: torch.Tensor) -> torch.Tensor:
         # ego_vel, ego_acc: (B, 2) body-frame x/y; cmd_hist: (B, n_hist, 2) (speed, steer), oldest first;
         # raceline: (B, k, 3) (x, y, v) in the ego frame
-        return torch.cat([ego_vel, ego_acc, cmd_hist.flatten(1), raceline.flatten(1)], dim=-1)
+        parts = ([ego_vel] if self.use_vel else []) + ([ego_acc] if self.use_acc else [])
+        return torch.cat(parts + [cmd_hist.flatten(1), raceline.flatten(1)], dim=-1)
 
     def forward(self, scan: torch.Tensor, x: torch.Tensor):
         """Returns mean, var: (B, n_rings, 2) with [..., 0] = theta (rad), [..., 1] = v (m/s)."""

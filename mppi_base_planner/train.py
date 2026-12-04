@@ -3,6 +3,8 @@
 한 iteration:
   풀에서 상태 B개 → 정책이 링별 (θ, v) 평균·분산 → K개 샘플 → PathCost로 각 샘플 채점
   → loss = 샘플 cost의 기대값 E[cost] − entropy_coef · 엔트로피 → 역전파 (정책만 학습).
+  (train.loss = distill 이면 대신: 교사 MPPI (중심 = 지금 모델 평균, train.teacher_v = raceline 이면 중심 속도만 투영 레이스라인 속도, K_train 샘플,
+   softmax(−cost/distill_lam), teacher_gap 이면 그룹 선택) 의 가중평균·분산을 정책 평균·분산이 회귀.)
   PathCost의 가중치·λ·버블은 설정 파일 값으로 고정. 차는 굴리지 않는다 (경로 자체만 채점).
 
 풀: 무작위 레이스라인 주변 상태(일부는 장애물 1~7 m 앞)로 시작. refresh_every > 0 이면 그때마다 현재
@@ -32,7 +34,7 @@ import yaml
 from environment import PlannerEnv, World, cost_ctx, model_inputs, stack_obs
 from evaluate import Planner, collect, evaluate, summary_line
 from model import PolarPathPolicy
-from mppi_sampling import FEATURES, PathCost, sample_and_average, sample_noise
+from mppi_sampling import FEATURES, PathCost, polar_to_xy, project_on_raceline, sample_and_average, sample_noise
 from cpp_pure_pursuit import CppPPParams, CppPurePursuit
 from gap_select import GapSelector, batch_group_targets
 from pure_pursuit import PPParams, PurePursuit
@@ -87,7 +89,7 @@ def build(cfg: dict, map_name: str | None = None):
     pc = cfg["planner"]
     world = make_world(cfg, map_name or cfg_maps(cfg)[0])
     radii = ring_radii(pc)
-    model = PolarPathPolicy(n_rings=len(radii), k_raceline=pc["k_raceline"], theta_max=pc["theta_max"],
+    model = PolarPathPolicy(n_rings=len(radii), k_raceline=pc["k_raceline"], theta_max=pc["theta_max"], use_acc=pc.get("use_acc", True), use_vel=pc.get("use_vel", True),
                             v_max=pc["v_max"])
     if pc.get("init_log_std") is not None:
         # 초기 분산을 작게: log σ head의 bias를 (θ, v)별 값으로, weight는 줄여서 입력에 덜 흔들리게
@@ -206,8 +208,10 @@ def raceline_targets(rl_ego: torch.Tensor, radii: torch.Tensor, speed_scale: flo
     return torch.stack(out, 1)
 
 
-def warm_start(model, pool, radii, tc, rng):
-    """정책 평균이 '레이스라인을 링 위 점으로 바꾼 경로'를 내도록 짧게 지도학습 (출발점 잡기용)."""
+def warm_start(model, pool, radii, tc, rng, to_theta=None):
+    """정책 평균이 '레이스라인을 링 위 점으로 바꾼 경로'를 내도록 짧게 지도학습 (출발점 잡기용).
+
+    to_theta: 곡률 출력이면 출력 → 링 각도 변환 (비교는 링 각도로)."""
     opt = torch.optim.Adam(model.parameters(), lr=tc["warm_lr"])
     N = pool["v0"].shape[0]
     for it in range(1, tc["warm_iters"] + 1):
@@ -215,7 +219,8 @@ def warm_start(model, pool, radii, tc, rng):
         b = {k: v[idx] for k, v in pool.items()}
         tgt = raceline_targets(b["rl"], radii, tc["warm_speed_scale"])
         mean, _ = model(*model_inputs(model, b))
-        loss = ((mean[..., 0] - tgt[..., 0]) ** 2).mean() + 0.01 * ((mean[..., 1] - tgt[..., 1]) ** 2).mean()
+        th = mean[..., 0] if to_theta is None else to_theta(mean)[..., 0]
+        loss = ((th - tgt[..., 0]) ** 2).mean() + 0.01 * ((mean[..., 1] - tgt[..., 1]) ** 2).mean()
         opt.zero_grad()
         loss.backward()
         opt.step()
@@ -262,7 +267,7 @@ def train(cfg: dict, run: Path):
         opt, lambda i: 0.5 * (1 + math.cos(math.pi * min(i / tc["iterations"], 1.0))) * 0.95 + 0.05)
     rng = np.random.default_rng(cfg["seed"])
     if tc.get("warm_iters"):
-        warm_start(model, pool, cost.radii, tc, rng)
+        warm_start(model, pool, cost.radii, tc, rng, cost.to_theta if cost.path_param == "kappa" else None)
     # 계산 장치: 정책·cost(교사 MPPI)는 dev, 풀·관측 정규화·그룹 분류·Gym 주행은 CPU
     dev = torch.device(cfg.get("device", "cpu"))
     model.to(dev)
@@ -282,8 +287,24 @@ def train(cfg: dict, run: Path):
     selector = GapSelector(cost.radii, world.beam_angles, gc.get("jump", 0.3), gc.get("hold_bonus", 20.0)) if gc else None
     planner = Planner(ema_model, cost, log_lam, cfg["planner"]["K_eval"], seed=cfg["seed"], sigma_min=sigma_min,
                       noise=noise, selector=selector, device=str(dev))
+    # B-spline (bspline.py): planner.spline.mode = pre → 교사 샘플마다 비용 전 맞춤 (분산 정답은 spline_var: raw = 맞춤 전 샘플),
+    # post → 교사 정답 경로만 맞춤, post_best → 정답 원본·맞춤 중 cost 낮은 쪽. 주행 평가도 같은 설정.
+    from evaluate import configure_spline
+    spline_spec = cfg["planner"].get("spline") or {}
+    configure_spline(planner, spline_spec)
+    smoother, spline_mode = planner.smoother, planner.spline_mode
+    spline_var = spline_spec.get("var", "raw")
+    # Biased-MPPI (2026-12-01): planner.anc = 주행·평가 보조 후보, train.teacher_anc = 교사 샘플에 보조 후보 추가
+    planner.anc = cfg["planner"].get("anc")
+    teacher_anc = tc.get("teacher_anc")
+    if tc.get("eval_latency"):                    # 학습 중 평가도 ROS 타이밍 흉내 ([mean, std] ms)
+        import evaluate as _E
+        _E.TIMING = {"mean": float(tc["eval_latency"][0]), "std": float(tc["eval_latency"][1]), "pp_period": 25.0}
     gen = torch.Generator(device=dev).manual_seed(cfg["seed"])
-    norm = torch.tensor([0.1, 1.0], device=dev)                          # θ 0.1 rad ~ v 1 m/s
+    norm = torch.tensor(tc.get("distill_norm", [0.1, 1.0]), device=dev)  # 첫 채널 0.1 (θ rad / κ 1/m) ~ v 1 m/s
+    teacher_v = tc.get("teacher_v", "model")   # 교사 중심 속도: model = 모델 평균 v (예전), raceline = 투영 레이스라인 속도, both = 샘플 절반씩
+    assert teacher_v in ("model", "raceline", "both")
+    assert not (teacher_v == "raceline" and cost.path_param == "kappa"), "teacher_v raceline 은 θ 출력만"
     log = open(run / "train_log.jsonl", "a")
     evals = []
     t_start = time.time()
@@ -299,18 +320,48 @@ def train(cfg: dict, run: Path):
             # → 정책 평균/분산이 그 가중평균/가중분산을 따라가도록 회귀. 샘플링이 국소 최소점을 넘게 해 준다.
             with torch.no_grad():
                 eps = sample_noise((mean.shape[0], tc["K_train"], *mean.shape[1:]), gen, noise, device=dev)
-                eps[:, 0] = 0.0                                          # 현재 평균도 후보에 포함
-                s = mean.detach().unsqueeze(1) + var_explore.sqrt() * eps
+                eps[:, 0] = 0.0                                          # 중심 경로도 후보에 포함
+                center = mean.detach()                                   # 교사 중심 = 지금 모델 평균 (경로 모양)
+                if teacher_v in ("raceline", "both"):
+                    # 중심 속도를 레이스라인 속도로: 모델 경로 링 점을 레이스라인에 투영한 점의 속도 (raceline_speed 항과 같은 기준)
+                    _, _, _, v_ref = project_on_raceline(polar_to_xy(center[..., 0], cost.radii), ctx["raceline"])
+                    c_rl = torch.stack([center[..., 0], v_ref], -1)
+                if teacher_v == "raceline":
+                    s = c_rl.unsqueeze(1) + var_explore.sqrt() * eps
+                elif teacher_v == "both":
+                    # 샘플 절반은 모델 (θ, v) 중심, 절반은 모델 θ + 레이스라인 v 중심 → 어느 쪽이 정답일지는 cost 가 고름
+                    h = eps.shape[1] // 2
+                    eps[:, h] = 0.0
+                    s = torch.cat([center.unsqueeze(1) + var_explore.sqrt() * eps[:, :h],
+                                   c_rl.unsqueeze(1) + var_explore.sqrt() * eps[:, h:]], 1)
+                else:
+                    s = center.unsqueeze(1) + var_explore.sqrt() * eps
+                if teacher_anc:
+                    from bspline import ancillary_paths
+                    s = torch.cat([s, ancillary_paths(ctx["raceline"], cost.radii, teacher_anc["offsets"],
+                                                      teacher_anc.get("ramp", 2.0), teacher_anc.get("vscales", (1.0,)))], 1)
+                s_raw = s
+                if spline_mode == "pre":
+                    s = smoother(s)
+                vf = s_raw if (spline_mode == "pre" and spline_var == "raw") else None
                 costs = cost(s, ctx)
                 w = torch.softmax(-costs / tc["distill_lam"], dim=1)
                 if tc.get("teacher_gap"):
                     # 교사도 그룹 선택: 장애물 좌/우 그룹별 가중평균 → 재평가 최저 그룹을 정답으로 (좌우 섞인 정답 방지)
                     tgt, tgt_var = batch_group_targets(s, costs, ctx, cost, tc["distill_lam"], cost.radii,
-                                                       world.beam_angles)
+                                                       world.beam_angles, var_from=vf)
                     tgt_var = tgt_var.clamp_min(1e-4)
                 else:
                     tgt = (w[..., None, None] * s).sum(1)
-                    tgt_var = (w[..., None, None] * (s - tgt.unsqueeze(1)) ** 2).sum(1).clamp_min(1e-4)
+                    sv = s if vf is None else vf
+                    mv = (w[..., None, None] * sv).sum(1)
+                    tgt_var = (w[..., None, None] * (sv - mv.unsqueeze(1)) ** 2).sum(1).clamp_min(1e-4)
+                if spline_mode == "post":
+                    tgt = smoother(tgt)
+                elif spline_mode == "post_best":
+                    ts = smoother(tgt)
+                    c2 = cost(torch.stack([tgt, ts], 1), ctx)                     # (B, 2)
+                    tgt = torch.where((c2[:, 1] <= c2[:, 0])[:, None, None], ts, tgt)
             J = cost(mean.unsqueeze(1), ctx).mean()                      # 평균 경로 cost (로그용)
             loss = (((mean - tgt) / norm) ** 2).sum((-1, -2)).mean() \
                 + tc["distill_var_coef"] * ((var.log() - tgt_var.log()) ** 2).mean()

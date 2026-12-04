@@ -22,6 +22,8 @@
 
 from __future__ import annotations
 
+import math
+
 import torch
 import torch.nn.functional as F
 
@@ -123,12 +125,50 @@ class GapSelector:
         self.beam_angles = torch.as_tensor(beam_angles, dtype=torch.float32).cpu()
         self.jump, self.hold_bonus = jump, hold_bonus
         self.prev_theta = None
+        # 직전 선택 유지 방식 (2026-11-30, mppi_base_planner/gap_select.py 와 같음, 기본 exact = 예전 그대로)
+        #   exact  : 직전 경로 부호가 모든 덩어리에서 같은 그룹만 가산점
+        #   partial: 직전 경로가 한쪽으로 지나간(±1) 덩어리만 비교. 관통(0)이던 덩어리(대개 새 장애물)는 무시,
+        #            일치하는 그룹 모두 가산점 → 새 장애물 좌/우는 cost 로 결정
+        #   frac   : 그룹마다 가산점 × (직전 ±1 덩어리 중 같은 쪽 비율)
+        # hold_world: 직전 경로를 월드 좌표로 기억했다가 지금 라이다 기준으로 옮겨 비교 (cur_pose 필요)
+        # 장애물·덩어리는 저장하지 않음. 기억하는 건 직전에 고른 경로뿐.
+        self.hold_mode, self.hold_world = "exact", False
+        # soft (2026-12-01): 그룹마다 가산점 × exp(−D/τ), D = 링 평균 (r·Δθ)² [m²] (그룹 평균 경로 vs 직전 경로 횡거리²)
+        #   → 부호 일치 여부 대신 경로가 얼마나 비슷한지로 연속 가산점 (새 장애물이 생겨도 끊기지 않음)
+        self.hold_tau = 0.1
+        self.cur_pose = None        # 이번 스텝 라이다 pose (x, y, yaw), 호출 전에 노드가 넣음
+        self.prev_world = None
         self.last = {}
         self.n_switch = 0    # 진단: 직전 그룹이 후보에 있었는데 다른 그룹을 고른 횟수
         self.n_multi = 0     # 진단: 직전 그룹이 후보에 있던(비교가 일어난) 프레임 수
 
     def reset(self):
         self.prev_theta = None
+        self.prev_world = None
+
+    def _prev_theta_now(self):
+        """직전 경로의 링 각도. hold_world 면 지금 라이다 기준으로 옮긴 것 (못 덮는 링은 가장 가까운 덮인 링 값)."""
+        if not (self.hold_world and self.prev_world is not None and self.cur_pose is not None):
+            return self.prev_theta
+        x, y, yaw = (float(q) for q in self.cur_pose)
+        c, s_ = math.cos(-yaw), math.sin(-yaw)
+        d = self.prev_world - torch.tensor([x, y], dtype=self.prev_world.dtype)
+        loc = torch.stack([c * d[:, 0] - s_ * d[:, 1], s_ * d[:, 0] + c * d[:, 1]], -1)
+        rho, ang = loc.norm(dim=-1), torch.atan2(loc[:, 1], loc[:, 0])
+        th = torch.zeros_like(self.radii)
+        ok = torch.zeros(len(self.radii), dtype=torch.bool)
+        for i, r in enumerate(self.radii.tolist()):
+            for j in range(len(rho) - 1):
+                r0, r1 = float(rho[j]), float(rho[j + 1])
+                if r0 - 1e-4 <= r <= r1 + 1e-4 and r1 > r0:
+                    th[i] = ang[j] + (r - r0) / (r1 - r0) * (ang[j + 1] - ang[j])
+                    ok[i] = True
+                    break
+        if not ok.any():
+            return self.prev_theta
+        idx = torch.arange(len(th))
+        valid = idx[ok]
+        return th[valid[(idx[:, None] - valid[None]).abs().argmin(1)]]
 
     @torch.no_grad()
     def __call__(self, samples: torch.Tensor, costs: torch.Tensor, ctx: dict, cost_fn, lam: float):
@@ -141,18 +181,46 @@ class GapSelector:
         G = int(gm["G"][0])
         gcost = cost_fn(gm["means"].to(dev), ctx)[0, :G].cpu().clone()          # (G,)
         hold = -1
-        if self.prev_theta is not None and G > 1:
-            psig = signatures(self.prev_theta[None, None], radii, scans, ba, gm["lab"], gm["n_clusters"])[0, 0]
-            match = (gm["rep"][0, :G] == psig).all(1).nonzero()
-            if match.numel():
-                hold = int(match[0])
-                gcost[hold] -= self.hold_bonus
+        prev = self._prev_theta_now()
+        if prev is not None and G > 1:
+            psig = signatures(prev[None, None], radii, scans, ba, gm["lab"], gm["n_clusters"])[0, 0]
+            rep = gm["rep"][0, :G]
+            if self.hold_mode == "soft":
+                gth = gm["means"][0, :G, :, 0]
+                if "to_theta" in dir(cost_fn) and getattr(cost_fn, "path_param", "theta") == "kappa":
+                    gth = cost_fn.to_theta(gm["means"][0, :G].to(dev))[..., 0].cpu()
+                D = ((radii * (gth - prev[None])) ** 2).mean(-1)                         # (G,) [m²]
+                sim = torch.exp(-D / self.hold_tau)
+                gcost -= self.hold_bonus * sim
+                hold = int(sim.argmax())
+            elif self.hold_mode == "exact":
+                match = (rep == psig).all(1).nonzero()
+                if match.numel():
+                    hold = int(match[0])
+                    gcost[hold] -= self.hold_bonus
+            else:
+                nz = psig != 0
+                if nz.any():
+                    agree = ((rep == psig) & nz).sum(1).float() / nz.sum().float()       # (G,)
+                    ok = agree >= 1.0
+                    if self.hold_mode == "partial":
+                        gcost[ok] -= self.hold_bonus
+                    else:   # frac
+                        gcost -= self.hold_bonus * agree
+                    if ok.any():
+                        hold = int(ok.nonzero()[0])
         best = int(gcost.argmin())
         if hold >= 0:
             self.n_multi += 1
             self.n_switch += int(best != hold)
         means = gm["means"][0, :G]
         self.prev_theta = means[best, :, 0].clone()
+        if self.hold_world and self.cur_pose is not None:
+            th = self.prev_theta
+            x0, y0, yaw = (float(q) for q in self.cur_pose)
+            xl, yl = radii * torch.cos(th), radii * torch.sin(th)
+            c, s_ = math.cos(yaw), math.sin(yaw)
+            self.prev_world = torch.stack([x0 + c * xl - s_ * yl, y0 + s_ * xl + c * yl], -1)
         self.last = {"n_groups": G, "n_clusters": int(gm["n_clusters"][0]), "group_cost": gcost, "best": best,
                      "hold": hold, "group_size": gm["size"][0, :G].long(), "group_means": means}
         return means[best][None].to(dev)

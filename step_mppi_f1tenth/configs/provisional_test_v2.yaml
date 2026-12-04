@@ -1,7 +1,0 @@
-# PROVISIONAL v2 (Claude, test only) — layered on top of provisional_test.yaml.
-# prov01 tracked the raceline but hit obstacles: car_radius 0.25 m is smaller than the
-# car's half-length (0.29 m), so the training penalty allowed poses that collide in Gym.
-step_mppi:
-  car_radius: 0.45
-objective:
-  penalties: {boundary: 100.0, obstacle: 1000.0, speed: 10.0, steer: 10.0}

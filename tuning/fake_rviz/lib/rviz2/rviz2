@@ -1,3 +1,0 @@
-#!/bin/bash
-# headless stand-in for rviz2
-exec sleep infinity

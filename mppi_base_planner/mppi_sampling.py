@@ -33,6 +33,43 @@ def polar_to_xy(theta: torch.Tensor, radii: torch.Tensor) -> torch.Tensor:
     return torch.stack([radii * torch.cos(theta), radii * torch.sin(theta)], dim=-1)
 
 
+def kappa_to_theta(kappa: torch.Tensor, radii: torch.Tensor, sub: int = 16, extend: float = 0.6) -> torch.Tensor:
+    """구간 곡률 → 링 극좌표 각도. kappa (..., n) → theta (..., n).
+
+    차(라이다 원점)에서 헤딩 0으로 출발해 구간 i (호 길이 r_i − r_{i−1}, r_0 = 0) 동안 곡률 κ_i 원호로 진행.
+    마지막 구간 뒤로 extend·r_n 만큼 κ_n 으로 더 이어 (휘어서 반경이 덜 늘어나도 마지막 링에 닿게),
+    헤딩은 ±π/2 로 제한하고, 그래도 못 닿으면 끝 헤딩으로 직선 2·r_n 연장.
+    적분 곡선이 반경 r_i 를 처음 지나는 점의 각도가 θ_i. 노이즈를 κ 에 주면 샘플 경로가 매끄러운 원호들이 된다.
+    """
+    shp = kappa.shape
+    k = kappa.reshape(-1, shp[-1])                                           # (M, n)
+    seg = torch.diff(radii, prepend=radii.new_zeros(1))                     # (n,)
+    seg = torch.cat([seg, (extend * radii[-1]).reshape(1)])                  # (n+1,)
+    k = torch.cat([k, k[:, -1:]], -1)                                        # (M, n+1)
+    ds = (seg / sub).repeat_interleave(sub)                                  # (G,)
+    kk = k.repeat_interleave(sub, dim=-1)                                    # (M, G)
+    dpsi = kk * ds
+    # 헤딩을 ±π/2 로 제한 (링 극좌표가 표현하는 범위 = 앞쪽 반평면). 한쪽으로만 꺾는 경로는 반경이 단조 증가 → 링마다 교차 한 번
+    psi_end = dpsi.cumsum(-1).clamp(-torch.pi / 2, torch.pi / 2)
+    psi_mid = 0.5 * (psi_end + torch.cat([psi_end.new_zeros(psi_end.shape[0], 1), psi_end[:, :-1]], -1))
+    x = torch.cat([k.new_zeros(k.shape[0], 1), (ds * torch.cos(psi_mid)).cumsum(-1)], -1)   # (M, G+1)
+    y = torch.cat([k.new_zeros(k.shape[0], 1), (ds * torch.sin(psi_mid)).cumsum(-1)], -1)
+    # 휘어 말려서 바깥 링에 못 닿는 경로: 끝에서 마지막 헤딩으로 직선 2·r_n 연장 (모든 링에 교차점이 생기게)
+    L = 2.0 * radii[-1] * torch.linspace(1.0 / 32, 1.0, 32, device=k.device, dtype=k.dtype)   # (32,)
+    x = torch.cat([x, x[:, -1:] + L * torch.cos(psi_end[:, -1:])], -1)
+    y = torch.cat([y, y[:, -1:] + L * torch.sin(psi_end[:, -1:])], -1)
+    rho = torch.sqrt(x * x + y * y)
+    hit = rho[:, None, :] >= radii[None, :, None]                           # (M, n, G+1)
+    j = hit.float().argmax(-1).clamp_min(1)                                  # 처음 r_i 이상인 점 (없으면 0 → 1)
+    none = ~hit.any(-1)
+    j = torch.where(none, torch.full_like(j, rho.shape[-1] - 1), j)
+    r0, r1 = rho.gather(1, j - 1), rho.gather(1, j)
+    t = ((radii[None] - r0) / (r1 - r0).clamp_min(1e-9)).clamp(0.0, 1.0)
+    px = x.gather(1, j - 1) + t * (x.gather(1, j) - x.gather(1, j - 1))
+    py = y.gather(1, j - 1) + t * (y.gather(1, j) - y.gather(1, j - 1))
+    return torch.atan2(py, px).reshape(shp)
+
+
 def project_on_raceline(points: torch.Tensor, raceline: torch.Tensor):
     """점들을 차 앞쪽 레이스라인 조각(k개 점을 이은 꺾은선)에 수직으로 내려서 (s, d) 좌표를 구한다.
 
@@ -131,6 +168,12 @@ class PathCost(nn.Module):
                                                      #   0 = 예전처럼 속도와 무관 relu(여유 − d_i)²
                  collision_a: float = 0.2,           #   속도 곱 collision의 기본 배수 (정지해도 너무 붙는 건 약하게 막음)
                  lat_accel_gamma: float = 1.0,       # lat_accel 링별 할인 γ^i (i = 0..n-1)
+                 raceline_speed_scale: float = 1.0,     # raceline_speed 목표 = 레이스라인 속도 × 이 배율 (2026-11-29)
+                 raceline_speed_mode: str = "sym",     # sym = (v − v_ref)² (기존), below = relu(v_ref − v)² (느릴 때만)
+                 path_param: str = "theta",         # 첫 채널: "theta" = 링 각도, "kappa" = 구간 곡률 (kappa_to_theta 로 변환)
+                 temporal_weight: float = 0.0,       # >0: 직전 스텝 경로와의 옆 변위² 벌 (경로가 스텝마다 왔다갔다 하는 것 억제)
+                 speed_reward_mask: int = -1,        # >=0: collision 여유(margin) 안에 든 링은 speed_reward 에서 뺌, 앞뒤 이 개수 링까지 같이 (-1 = 끔)
+                                                     #   ctx["prev_theta"], ctx["prev_mask"] 가 있을 때만 (prev_path_theta 참고)
                                                      #   먼 링은 다음 스텝에 다시 계획 → 덜 믿음. 1.0 = 예전과 같음
                  kappa_max: float = 1.35,            # tan(최대 조향 0.4189) / 휠베이스 0.33 [1/m]
                  a_lat_max: float = 8.0,             # 허용 횡가속도 [m/s²]
@@ -153,11 +196,22 @@ class PathCost(nn.Module):
         self.collision_margin = collision_margin
         self.collision_v_ref, self.collision_a = collision_v_ref, collision_a
         self.lat_accel_gamma = lat_accel_gamma
+        self.raceline_speed_mode = raceline_speed_mode
+        self.raceline_speed_scale = raceline_speed_scale
+        self.temporal_weight = temporal_weight
+        self.speed_reward_mask = speed_reward_mask
+        self.path_param = path_param
         self.kappa_max, self.a_lat_max = kappa_max, a_lat_max
         self.a_max, self.a_brake, self.v_max = a_max, a_brake, v_max
 
     def weights(self) -> torch.Tensor:
         return self.w
+
+    def to_theta(self, samples: torch.Tensor) -> torch.Tensor:
+        """(..., n, 2) 출력 → (θ, v). path_param = kappa 면 곡률을 적분해 링 각도로."""
+        if self.path_param != "kappa":
+            return samples
+        return torch.stack([kappa_to_theta(samples[..., 0], self.radii), samples[..., 1]], -1)
 
     def feature_values(self, samples: torch.Tensor, ctx: dict) -> dict:
         """항목별 값 (정규화 전), 각각 (B, K).
@@ -167,7 +221,9 @@ class PathCost(nn.Module):
           v0           (B,)       현재 자차 속도
           raceline     (B, k, 3)  차 기준 레이스라인 (x, y, v)
           scan         (B, 90)    라이다 거리 (벽 + 장애물 전부)
+        path_param = kappa 면 [..., 0] = 구간 곡률 → 먼저 θ 로 변환
         """
+        samples = self.to_theta(samples)
         theta, v = samples[..., 0], samples[..., 1]
         B, K, n = theta.shape
         pts = polar_to_xy(theta, self.radii)                                  # (B, K, n, 2)
@@ -184,7 +240,11 @@ class PathCost(nn.Module):
             out["raceline_lat"] = (dist2 * ramp).sum(-1)
         else:
             out["raceline_lat"] = dist2.sum(-1)
-        out["raceline_speed"] = ((v - v_ref) ** 2).sum(-1)
+        v_tgt = self.raceline_speed_scale * v_ref                          # 목표 속도 = 레이스라인 속도 × 배율 (기본 1)
+        if self.raceline_speed_mode == "below":
+            out["raceline_speed"] = F.relu(v_tgt - v).pow(2).sum(-1)       # 목표보다 느릴 때만 벌 (빠른 건 벌 없음)
+        else:
+            out["raceline_speed"] = ((v - v_tgt) ** 2).sum(-1)
 
         # --- 장애물·벽 충돌: 각 선분(점 포함)이 라이다 점에 margin보다 가까우면 페널티 ---
         scan = ctx["scan"]
@@ -243,7 +303,15 @@ class PathCost(nn.Module):
         out["smooth_v"] = v.diff(dim=-1).pow(2).sum(-1)
 
         # --- 속도 보상: 빠를수록 cost가 내려가도록 음수 ---
-        out["speed_reward"] = -v.mean(-1) / self.v_max
+        if self.speed_reward_mask >= 0:
+            # 선분 i (링 i-1 → i) 가 벽·장애물 margin 안이면 그 끝 링 v_i 는 속도 보상 없음 (앞뒤 pad 링까지)
+            hit = (clearance < self.collision_margin).float()                     # (B, K, n)
+            pad = int(self.speed_reward_mask)
+            if pad > 0:
+                hit = F.max_pool1d(hit.reshape(-1, 1, n), 2 * pad + 1, stride=1, padding=pad).reshape(B, K, n)
+            out["speed_reward"] = -(v * (1.0 - hit)).sum(-1) / n / self.v_max
+        else:
+            out["speed_reward"] = -v.mean(-1) / self.v_max
         return out
 
     def forward(self, samples: torch.Tensor, ctx: dict) -> torch.Tensor:
@@ -254,7 +322,57 @@ class PathCost(nn.Module):
         if self.bubble_radius > 0:
             pen = f["bubble"]
             cost = cost + torch.where(pen > 0, self.block_cost * (1.0 + pen / 0.01), torch.zeros_like(pen))
+        if self.temporal_weight > 0 and "prev_theta" in ctx:
+            # 링 반경에서의 옆 변위 r_i·(θ_i − θ̂_i) [m] 제곱합, 직전 경로가 덮는 링만
+            lat = (self.to_theta(samples)[..., 0] - ctx["prev_theta"][:, None]) * self.radii
+            cost = cost + self.temporal_weight * (ctx["prev_mask"][:, None] * lat.pow(2)).sum(-1)
         return cost
+
+
+def prev_path_theta(prev_xy_world: torch.Tensor, laser_pose, radii: torch.Tensor):
+    """직전 스텝 경로(월드 좌표 (n, 2))를 지금 라이다 기준으로 옮겨, 링 반경 r_i 마다 그 경로의 각도 θ̂_i.
+
+    경로 점들을 반경 순으로 보고 r_i 를 끼는 두 점 사이에서 각도를 선형 보간.
+    반환 theta (n,), mask (n,) (r_i 가 옮긴 경로의 반경 범위 밖이면 0).
+    """
+    x, y, yaw = (float(v) for v in laser_pose)
+    c, s = torch.cos(torch.tensor(-yaw)), torch.sin(torch.tensor(-yaw))
+    d = prev_xy_world - torch.tensor([x, y], dtype=prev_xy_world.dtype)
+    loc = torch.stack([c * d[:, 0] - s * d[:, 1], s * d[:, 0] + c * d[:, 1]], -1)
+    rho = loc.norm(dim=-1)
+    ang = torch.atan2(loc[:, 1], loc[:, 0])
+    theta = torch.zeros_like(radii)
+    mask = torch.zeros_like(radii)
+    for i, r in enumerate(radii.tolist()):
+        for j in range(len(rho) - 1):
+            r0, r1 = float(rho[j]), float(rho[j + 1])
+            if r0 - 1e-4 <= r <= r1 + 1e-4 and r1 > r0:
+                t = (r - r0) / (r1 - r0)
+                theta[i] = ang[j] + t * (ang[j + 1] - ang[j])
+                mask[i] = 1.0
+                break
+    return theta, mask
+
+
+_BSPLINE_NOISE = {}
+
+
+def bspline_noise_basis(n: int, m: int, device=None, dtype=None) -> torch.Tensor:
+    """(n, m) 링 θ 노이즈 = 기저 @ 제어점 z (z = 정규 m 개의 누적합 / √m, 랜덤워크).
+    3차 clamped B-spline (노트 = 링 번호 균일). 행마다 크기를 smooth 노이즈와 같은 √((i+1)/n) 로 맞춤
+    → 링별 표준편차는 smooth 와 같고 모양만 매끄러움 (Δθ² 0.90 → m5 0.23, Δ²θ² 1.59 → 0.045)."""
+    key = (n, m, str(device), dtype)
+    if key not in _BSPLINE_NOISE:
+        import numpy as np
+        from bspline import _clamped_knots, _design
+        u = np.arange(n, dtype=np.float64)
+        deg = min(3, m - 1)
+        A = _design(_clamped_knots(u, m, deg), deg, u)
+        L = np.tril(np.ones((m, m))) / np.sqrt(m)                       # 랜덤워크: z = L ε
+        A = A @ L
+        A = A / np.sqrt((A ** 2).sum(1, keepdims=True)) * np.sqrt((np.arange(n) + 1) / n)[:, None]
+        _BSPLINE_NOISE[key] = torch.tensor(A, dtype=dtype or torch.float32, device=device)
+    return _BSPLINE_NOISE[key]
 
 
 def sample_noise(shape, generator=None, kind: str = "iid", device=None, dtype=None) -> torch.Tensor:
@@ -266,7 +384,48 @@ def sample_noise(shape, generator=None, kind: str = "iid", device=None, dtype=No
     smooth_vshift: θ 는 smooth 그대로, 속도 v 만 (샘플마다 전 링 공통 이동 + smooth)/√2 ·√2 꼴
             v_i 표준편차 √(0.5 + 0.5·(i+1)/n) → 링1 ≈ 0.74 (smooth 는 0.32): PP 가 명령하는 가까운 링 속도도 탐색
     """
+    if kind.startswith("mixbsv"):
+        # mixbsv{m}_vshift: 절반 smooth_vshift, 절반 bsv{m} (θ·v 모두 B-spline)
+        K = shape[-3]; h = K // 2
+        a = sample_noise((*shape[:-3], h, *shape[-2:]), generator, "smooth_vshift", device, dtype)
+        b = sample_noise((*shape[:-3], K - h, *shape[-2:]), generator, "bsv" + kind[len("mixbsv"):], device, dtype)
+        return torch.cat([a, b], dim=-3)
+    if kind.startswith("mixbs"):
+        # mixbs{m}_vshift: 샘플 절반 smooth_vshift (국소 회피용 랜덤워크), 절반 bspline{m}_vshift (매끄러운 모양). K 축 = shape[-3]
+        # mixbs{m}q{pct}_vshift (2026-12-01): B-spline 비율 pct% (예: mixbs5q75_vshift = 75 % B-spline)
+        K = shape[-3]
+        spec = kind[len("mixbs"):].split("_")[0]
+        frac = int(spec.split("q")[1]) / 100 if "q" in spec else 0.5
+        kind = "mixbs" + spec.split("q")[0] + "_vshift"
+        h = K - int(round(K * frac))
+        a = sample_noise((*shape[:-3], h, *shape[-2:]), generator, "smooth_vshift", device, dtype)
+        b = sample_noise((*shape[:-3], K - h, *shape[-2:]), generator, "bspline" + kind[len("mixbs"):], device, dtype)
+        return torch.cat([a, b], dim=-3)
+    if kind.startswith("bsv"):
+        # bsv{m}_vshift (2026-12-01): θ·v 둘 다 B-spline 제어점 m 개 (v 는 + 전 링 공통 이동), 속도 프로파일도 매끄럽게 탐색
+        m = int(kind[len("bsv"):].split("_")[0])
+        n = shape[-2]
+        Bm = bspline_noise_basis(n, m, device=device, dtype=dtype)
+        zt = torch.randn((*shape[:-2], m), generator=generator, device=device, dtype=dtype) @ Bm.T
+        zv = torch.randn((*shape[:-2], m), generator=generator, device=device, dtype=dtype) @ Bm.T
+        shift = torch.randn((*shape[:-2], 1), generator=generator, device=device, dtype=dtype)
+        return torch.stack([zt, (shift + zv) * 0.5 ** 0.5], dim=-1)
+    if kind.startswith("bspline"):
+        # bspline{m}_vshift (2026-11-30): θ 노이즈만 B-spline 제어점 m 개에서 (평균 경로는 그대로, 노이즈 모양만 매끄럽게),
+        # v 는 smooth_vshift 와 같음
+        m = int(kind[len("bspline"):].split("_")[0])
+        n = shape[-2]
+        zc = torch.randn((*shape[:-2], m), generator=generator, device=device, dtype=dtype)
+        zt = zc @ bspline_noise_basis(n, m, device=zc.device, dtype=zc.dtype).T                # (..., n)
+        zv = torch.randn((*shape[:-2], n), generator=generator, device=device, dtype=dtype).cumsum(-1) / n ** 0.5
+        shift = torch.randn((*shape[:-2], 1), generator=generator, device=device, dtype=dtype)
+        return torch.stack([zt, (shift + zv) * 0.5 ** 0.5], dim=-1)
     z = torch.randn(shape, generator=generator, device=device, dtype=dtype)
+    if kind == "kiid_vshift":
+        # 곡률 출력용: κ 는 구간마다 독립 (적분하면 매끄러운 경로), 속도는 smooth_vshift 와 같음
+        zv = z[..., 1].cumsum(dim=-1) / shape[-2] ** 0.5
+        shift = torch.randn((*shape[:-2], 1), generator=generator, device=device, dtype=dtype)
+        return torch.stack([z[..., 0], (shift + zv) * 0.5 ** 0.5], dim=-1)
     if kind in ("smooth", "smooth_vshift"):
         z = z.cumsum(dim=-2) / shape[-2] ** 0.5
     if kind == "smooth_vshift":
@@ -276,7 +435,7 @@ def sample_noise(shape, generator=None, kind: str = "iid", device=None, dtype=No
 
 
 def sample_and_average(mean: torch.Tensor, var: torch.Tensor, K: int, ctx: dict, cost_fn, lam: float = 1.0,
-                       generator: torch.Generator | None = None, noise: str = "iid"):
+                       generator: torch.Generator | None = None, noise: str = "iid", smoother=None, extra=None):
     """Draw K paths per batch element, weight them by softmax(-cost / lam), return the weighted average.
 
     mean, var: (B, n_rings, 2) from PolarPathPolicy
@@ -285,6 +444,10 @@ def sample_and_average(mean: torch.Tensor, var: torch.Tensor, K: int, ctx: dict,
     """
     eps = sample_noise((mean.shape[0], K, *mean.shape[1:]), generator, noise, mean.device, mean.dtype)
     samples = mean.unsqueeze(1) + var.sqrt().unsqueeze(1) * eps  # reparameterised: gradients reach mean/var
+    if smoother is not None:
+        samples = smoother(samples)      # bspline.BSplineSmoother: 비용 계산 전에 샘플마다 B-spline 맞춤 (링 값)
+    if extra is not None:
+        samples = torch.cat([samples, extra.to(samples.dtype)], 1)   # Biased-MPPI: 보조 후보 경로 (B, A, n, 2) 를 같은 cost 로
     costs = cost_fn(samples, ctx)
     weights = torch.softmax(-costs / lam, dim=1)
     path = (weights[..., None, None] * samples).sum(dim=1)

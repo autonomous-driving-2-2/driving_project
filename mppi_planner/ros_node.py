@@ -118,15 +118,36 @@ class MppiPlannerNode:
             c.collision_margin = a.collision_margin
         if a.collision_w is not None:
             c.w[c.features.index("collision")] = a.collision_w
+        if a.raceline_lat_w is not None:
+            c.w[c.features.index("raceline_lat")] = a.raceline_lat_w
+        self.planner.v_shift = a.v_shift
+        self.planner.v_shift_mode, (self.planner.clear_d0, self.planner.clear_d1) = a.v_shift_mode, a.clear_d
+        self.planner.obs_only, self.planner.small_ext, self.planner.obs_r = a.obs_only, a.small_ext, a.obs_r
+        self.planner.obs_vcap = None if a.obs_vcap is None else tuple(a.obs_vcap)
+        node.get_logger().info(f"speed shift mode {a.v_shift_mode} clear_d {a.clear_d} obs_only {a.obs_only} "
+                               f"obs_vcap {self.planner.obs_vcap} obs_r {a.obs_r}")
+        node.get_logger().info(f"MPPI sample-center speed shift {a.v_shift:+.2f} m/s, raceline_lat w "
+                               f"{float(c.w[c.features.index('raceline_lat')]):.2f}")
         node.get_logger().info(f"MPPI K {self.planner.K} bubble {c.bubble_radius} collision margin {c.collision_margin} "
                                f"w {float(c.w[c.features.index('collision')]):.2f}")
         node.get_logger().info(f"MPPI lambda {float(self.planner.log_lam.exp()):.2f}")
         if a.gap:
             from gap_select import GapSelector
             self.planner.selector = GapSelector(self.planner.cost.radii, self.world.beam_angles, a.gap_jump, a.hold_bonus)
-            node.get_logger().info(f"gap select ON (jump {a.gap_jump} m, hold_bonus {a.hold_bonus})")
+            self.planner.selector.hold_mode, self.planner.selector.hold_world = a.hold_mode, a.hold_world
+            self.planner.selector.hold_tau = a.hold_tau
+            node.get_logger().info(f"gap select ON (jump {a.gap_jump} m, hold_bonus {a.hold_bonus}, "
+                                   f"hold_mode {a.hold_mode}, hold_world {a.hold_world})")
         self.dt = self.world.dt
         self.n_samples = a.samples
+        self.speed_source = a.speed_source    # "planner" = MPPI 속도 그대로, "raceline" = 링 점마다 가장 가까운 레이스라인 속도
+        if self.speed_source == "raceline":
+            node.get_logger().info("speed source: raceline (MPPI path shape + raceline speed, test mode)")
+        self.path_source, self.raceline_ahead = a.path_source, a.raceline_ahead
+        self.raceline_speed_scale, self.raceline_spacing = a.raceline_speed_scale, a.raceline_spacing
+        if self.path_source == "raceline":
+            node.get_logger().info(f"path source: raceline (MPPI off, raceline {self.raceline_ahead} m ahead at raw "
+                                   f"raceline speed × {self.raceline_speed_scale}, spacing {self.raceline_spacing} m, test mode — ignores obstacles)")
         node.get_logger().info(f"planner {a.checkpoint} (K {self.planner.K}, noise {self.planner.noise}, "
                                f"race_stack {cfg['track']['race_stack']})")
 
@@ -178,6 +199,31 @@ class MppiPlannerNode:
         t = m.twist.twist
         self.odom = (t.linear.x, t.linear.y, t.angular.z)
 
+    def raceline_speeds(self, xy):
+        """라이다 기준 경로 점 (n, 2) → 점마다 월드에서 가장 가까운 레이스라인 점의 목표 속도 (n,)."""
+        x, y, yaw = self.pose
+        c, s = math.cos(yaw), math.sin(yaw)
+        lx, ly = x + self.world.offset * c, y + self.world.offset * s
+        pts = np.stack([lx + c * xy[:, 0] - s * xy[:, 1], ly + s * xy[:, 0] + c * xy[:, 1]], -1)
+        rl = self.world.raceline
+        idx = rl.nearest_index(torch.as_tensor(pts, dtype=rl.xy.dtype))
+        return rl.v[idx].cpu().numpy().astype(np.float64)
+
+    def raceline_ahead_path(self):
+        """MPPI 대신 레이스라인 그대로: 차 최근접 점부터 raceline_ahead [m] 앞까지 (라이다 기준 xy, 레이스라인 속도)."""
+        x, y, yaw = self.pose
+        rl = self.world.raceline
+        i0 = int(rl.nearest_index(torch.tensor([x, y], dtype=rl.xy.dtype)))
+        ds = float(rl.s[1] - rl.s[0])
+        step = max(1, int(round(self.raceline_spacing / ds)))      # 점 간격 (레이스라인 원래 간격의 배수)
+        idx = (i0 + step * (1 + np.arange(max(2, int(math.ceil(self.raceline_ahead / (step * ds))))))) % len(rl.x)
+        c, s = math.cos(yaw), math.sin(yaw)
+        dx = rl.x[idx].numpy() - (x + self.world.offset * c)
+        dy = rl.y[idx].numpy() - (y + self.world.offset * s)
+        xy = np.stack([c * dx + s * dy, -s * dx + c * dy], -1)
+        keep = xy[:, 0] > 0.05                      # 차(라이다) 앞쪽 점만 (local_waypoints 가 원점을 맨 앞에 붙임)
+        return xy[keep], self.raceline_speed_scale * rl.v[idx].numpy().astype(np.float64)[keep]
+
     # ----------------------------------------------------------------- tick
     def tick(self):
         if self.scan is None or self.pose is None or self.odom is None:
@@ -201,7 +247,16 @@ class MppiPlannerNode:
 
         obs = self.world.observe((x, y, yaw), (vx, vy), self.scan, np.array(self.hist), acc)
         if self.waypoint_pub is not None:
-            xy, speeds = self.planner.plan(obs)
+            if self.path_source == "raceline":
+                xy, speeds = self.raceline_ahead_path()
+            else:
+                sel = getattr(self.planner, "selector", None)
+                if sel is not None:   # hold_world 용 이번 스텝 라이다 pose (planner 극좌표 원점 = base_link + offset)
+                    off = self.world.offset
+                    sel.cur_pose = (x + off * math.cos(yaw), y + off * math.sin(yaw), yaw)
+                xy, speeds = self.planner.plan(obs)
+            if self.speed_source == "raceline" and self.path_source != "raceline":
+                speeds = self.raceline_speeds(xy)
             try:
                 points = local_waypoints(xy, speeds, self.pose, self.world.offset,
                                          self.node.get_clock().now().to_msg())
@@ -246,7 +301,8 @@ class MppiPlannerNode:
         stamp = self.node.get_clock().now().to_msg()
         arr = MarkerArray()
         pl = self.planner
-        if self.n_samples > 0 and pl.last["samples"] is not None:
+        mppi_on = self.path_source != "raceline" and pl.last is not None   # 레이스라인 모드면 MPPI 샘플·그룹 없음
+        if self.n_samples > 0 and mppi_on and pl.last["samples"] is not None:
             w = pl.last["weights"].numpy()
             top = np.argsort(-w)[: self.n_samples]
             xy = polar_to_xy(pl.last["samples"][top, :, 0], pl.cost.radii).numpy()
@@ -262,7 +318,7 @@ class MppiPlannerNode:
             arr.markers.append(mk)
 
         sel = getattr(pl, "selector", None)
-        if sel is not None and "group_means" in sel.last:
+        if mppi_on and sel is not None and "group_means" in sel.last:
             # 그룹별 후보 경로 (고른 것 = 아래 plan 선). 노랑 = 직전 그룹 유지 후보, 회색 = 나머지
             gxy = polar_to_xy(sel.last["group_means"][:, :, 0], pl.cost.radii).numpy()
             mk = self.marker(Marker.LINE_LIST, "groups", stamp)
@@ -307,6 +363,15 @@ def _opt(cast):
     return lambda x: None if str(x).lower() in ("none", "") else cast(x)
 
 
+def _opt_list3(x):
+    """'none' → None, 'a,b,c' → [a, b, c]."""
+    if str(x).lower() in ("none", ""):
+        return None
+    v = [float(t) for t in str(x).split(",")]
+    assert len(v) == 3, "obs-vcap 은 v_obs,a,margin"
+    return v
+
+
 def main():
     ap = argparse.ArgumentParser()
     here = Path(__file__).resolve().parent
@@ -326,9 +391,35 @@ def main():
     ap.add_argument("--bubble-radius", dest="bubble_radius", type=_opt(float), default=None, help="bubble 반지름 [m] 덮어쓰기")
     ap.add_argument("--collision-margin", dest="collision_margin", type=_opt(float), default=None, help="collision 여유 [m] 덮어쓰기")
     ap.add_argument("--collision-w", dest="collision_w", type=_opt(float), default=None, help="collision 가중치 덮어쓰기")
+    ap.add_argument("--raceline-lat-w", dest="raceline_lat_w", type=_opt(float), default=None, help="raceline_lat 가중치 덮어쓰기")
+    ap.add_argument("--v-shift", dest="v_shift", type=float, default=0.0, help="MPPI 샘플 중심 속도 +[m/s] (0 = 끔)")
+    ap.add_argument("--v-shift-mode", dest="v_shift_mode", default="const", choices=["const", "clear"],
+                    help="const = 항상, clear = 모델 평균 경로가 막힌 거리에 따라 (clear-d)")
+    ap.add_argument("--clear-d", dest="clear_d", type=float, nargs=2, default=[2.0, 4.0], help="clear: 막힌 거리 d0 d1 [m]")
+    ap.add_argument("--obs-only", dest="obs_only", type=lambda x: str(x).lower() in ("1", "true", "yes"), default=False,
+                    help="막힘 판정에 작은 라이다 덩어리(장애물)만, 벽 무시 (true/false)")
+    ap.add_argument("--small-ext", dest="small_ext", type=float, default=0.8, help="obs-only: 장애물로 볼 덩어리 양 끝 거리 상한 [m]")
+    ap.add_argument("--obs-r", dest="obs_r", type=float, default=0.35, help="obs-vcap: 레이스라인 점 막힘 판정 라이다 거리 [m]")
+    ap.add_argument("--obs-vcap", dest="obs_vcap", type=_opt_list3, default=None,
+                    help="'v_obs,a,margin' (none = 끔): 레이스라인 막힘 거리로 출력 속도 상한")
     ap.add_argument("--lam", type=_opt(float), default=None, help="MPPI 온도 λ 덮어쓰기 (기본: 체크포인트 값)")
     ap.add_argument("--hold-bonus", dest="hold_bonus", type=float, default=5.0, help="직전 선택 그룹 cost 가산점")
+    ap.add_argument("--hold-mode", dest="hold_mode", default="exact", choices=["exact", "partial", "frac", "soft"],
+                    help="그룹 유지 방식: exact = 모든 덩어리 일치 (예전), partial = 새로 관통되던 덩어리 무시, frac = 일치 비율")
+    ap.add_argument("--hold-tau", dest="hold_tau", type=float, default=0.1, help="hold_mode soft: 경로 유사도 폭 τ [m²]")
+    ap.add_argument("--hold-world", dest="hold_world", type=lambda x: str(x).lower() in ("1", "true", "yes"), default=False,
+                    help="직전 경로를 월드 좌표로 기억해 지금 차 기준으로 옮겨 비교 (true/false)")
     ap.add_argument("--gap-jump", dest="gap_jump", type=float, default=0.3, help="덩어리 경계: 이웃 빔 거리 차 [m]")
+    ap.add_argument("--speed-source", dest="speed_source", default="planner", choices=["planner", "raceline"],
+                    help="경로 목표 속도: planner = MPPI 속도 (기본), raceline = 링 점마다 가장 가까운 레이스라인 속도 (테스트용)")
+    ap.add_argument("--path-source", dest="path_source", default="mppi", choices=["mppi", "raceline"],
+                    help="경로: mppi (기본), raceline = MPPI 끄고 레이스라인 앞부분을 원래 속도로 (테스트용, 장애물 무시)")
+    ap.add_argument("--raceline-ahead", dest="raceline_ahead", type=float, default=4.5,
+                    help="path-source raceline 일 때 보낼 레이스라인 길이 [m] (기본 4.5 ≈ MPPI 경로 길이)")
+    ap.add_argument("--raceline-speed-scale", dest="raceline_speed_scale", type=float, default=1.0,
+                    help="path-source raceline 일 때 레이스라인 속도 배율")
+    ap.add_argument("--raceline-spacing", dest="raceline_spacing", type=float, default=0.1,
+                    help="path-source raceline 일 때 보낼 점 간격 [m] (레이스라인 원래 간격 0.1 m 의 배수로 반올림)")
     ap.add_argument("--samples", type=int, default=32, help="RViz에 그릴 샘플 경로 수 (0 = 안 그림)")
     ap.add_argument("--threads", type=int, default=2)
     ap.add_argument("--debug", type=int, default=0, help="처음 N 스텝 상태를 매 스텝 로그")

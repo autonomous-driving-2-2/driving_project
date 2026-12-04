@@ -224,12 +224,13 @@ class Viz:
         mk.colors = [speed_color(s) for s in pi["path_v"]]
         arr.markers.append(mk)
 
-        # PP lookahead 점
-        mk = self.marker(Marker.SPHERE, "lookahead", LASER, stamp)
-        mk.pose.position.x, mk.pose.position.y, mk.pose.position.z = float(pi["target"][0]), float(pi["target"][1]), 0.3
-        mk.scale.x = mk.scale.y = mk.scale.z = 0.16
-        mk.color = rgba(0.1, 1.0, 1.0)
-        arr.markers.append(mk)
+        # PP lookahead 점 (--latency 모드엔 없음)
+        if "target" in pi:
+            mk = self.marker(Marker.SPHERE, "lookahead", LASER, stamp)
+            mk.pose.position.x, mk.pose.position.y, mk.pose.position.z = float(pi["target"][0]), float(pi["target"][1]), 0.3
+            mk.scale.x = mk.scale.y = mk.scale.z = 0.16
+            mk.color = rgba(0.1, 1.0, 1.0)
+            arr.markers.append(mk)
 
         arr.markers.append(Marker(ns="events", action=Marker.DELETEALL))
         for i, (ex, ey, kind) in enumerate(self.events):
@@ -246,8 +247,8 @@ class Viz:
         mk.pose.position.z = 1.0
         mk.scale.z = 0.3
         mk.color = rgba(1.0, 1.0, 1.0)
-        mk.text = (f"lap {info['lap']}  {info['lap_t']:.1f}s  v {v:.1f}  cmd {info['speed']:.1f}  "
-                   f"L1 {pi['l1']:.2f}  clean {clean}/{len(recs)}{lastlap}")
+        mk.text = (f"lap {info['lap']}  {info['lap_t']:.1f}s  v {v:.1f}  cmd {info['speed']:.1f}  " +
+                   (f"L1 {pi['l1']:.2f}  " if 'l1' in pi else '') + f"clean {clean}/{len(recs)}{lastlap}")
         arr.markers.append(mk)
         self.mk_pub.publish(arr)
 
@@ -281,6 +282,17 @@ def main():
     ap.add_argument("--gap", action="store_true", help="그룹 선택 MPPI (gap_select.py)")
     ap.add_argument("--hold-bonus", type=float, default=5.0, help="직전 선택 그룹 cost 가산점")
     ap.add_argument("--gap-jump", type=float, default=0.3, help="덩어리 경계: 이웃 빔 거리 차 [m]")
+    ap.add_argument("--hold-mode", default="exact", choices=["exact", "partial", "frac", "soft"], help="직전 그룹 유지 방식 (gap_select)")
+    ap.add_argument("--hold-tau", type=float, default=0.1, help="hold_mode soft: 경로 유사도 폭 τ [m²]")
+    ap.add_argument("--hold-world", action="store_true", help="직전 경로를 지금 차 기준으로 옮겨 그룹 비교")
+    ap.add_argument("--noise", default=None, help="샘플링 노이즈 덮어쓰기 (예: mixbs5_vshift)")
+    ap.add_argument("--sigma-min", type=float, nargs=2, default=None, help="샘플링 σ 하한 (θ, v)")
+    ap.add_argument("--latency", type=float, nargs=2, default=None, metavar=("MEAN_MS", "STD_MS"), help="ROS 타이밍 흉내 (evaluate.py 와 같음)")
+    ap.add_argument("--pp-hz", type=float, default=40.0)
+    ap.add_argument("--start-back", type=float, default=0.5)
+    ap.add_argument("--ctrl", default="pp", choices=["pp", "teacher"], help="pp = C++ PP, teacher = 제어 MPPI (--latency 필요)")
+    ap.add_argument("--ctrl-opt", nargs="*", default=[], help="teacher 파라미터 key=value")
+    ap.add_argument("--student", default=None, help="학습 컨트롤러 student 체크포인트 (--ctrl teacher 와 같이)")
     a = ap.parse_args()
     torch.set_num_threads(2)
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
@@ -300,9 +312,25 @@ def main():
         k, v = kv.split("=")
         cost.w[cost.features.index(k)] = float(v)
     selector = GapSelector(cost.radii, world.beam_angles, a.gap_jump, a.hold_bonus) if a.gap else None
+    if selector is not None:
+        selector.hold_mode, selector.hold_world = a.hold_mode, a.hold_world
+        selector.hold_tau = a.hold_tau
     planner = Planner(model, cost, log_lam, a.K or cfg["planner"]["K_eval"], mode=a.mode,
-                      sigma_min=cfg["planner"].get("sigma_min"), noise=cfg["planner"].get("noise", "iid"),
+                      sigma_min=a.sigma_min or cfg["planner"].get("sigma_min"), noise=a.noise or cfg["planner"].get("noise", "iid"),
                       selector=selector)
+    import evaluate as E
+    E.START_BACK = a.start_back
+    if a.latency is not None:
+        E.TIMING = {"mean": a.latency[0], "std": a.latency[1], "pp_period": 1e3 / a.pp_hz, "predict": 0.0}
+    if a.ctrl == "teacher":
+        assert a.latency is not None, "--ctrl teacher 는 --latency 와 같이"
+        from ctrl_teacher import CtrlTeacher
+        veh = yaml.safe_load(open(Path(__file__).resolve().parent / "configs/step_mppi/default.yaml"))["vehicle"]
+        E.CTRL = CtrlTeacher(veh, dt_c=1.0 / a.pp_hz, **{k: yaml.safe_load(v) for k, v in (kv.split("=") for kv in a.ctrl_opt)})
+        if a.student:
+            from student_ctrl import load_student
+            E.STUDENT = {"net": load_student(a.student), "beta": 0.0, "record": None}
+    print(f"ctrl {a.ctrl} {a.ctrl_opt}  student {a.student}  latency {a.latency}")
     print(f"checkpoint {ck}  map {world.map_name}  controller {cfg.get('controller', 'python')}  gap {a.gap}  cpp {cfg.get('cpp_pp', {})}")
 
     rclpy.init()

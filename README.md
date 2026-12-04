@@ -10,9 +10,7 @@ F1TENTH MPPI 기반 로컬 플래너 작업 공간입니다.
 forza_ws/
 ├── race_stack/          # 시뮬레이터·제어 스택 (별도 저장소, 이 저장소에는 없음)
 ├── mppi_planner/        # 실행용 MPPI 플래너 (checkpoint.pt 포함)
-├── mppi_base_planner/   # 플래너 학습·평가 코드
-├── step_mppi_f1tenth/   # Step-MPPI 구현
-├── tuning/              # 파라미터 튜닝 도구
+├── mppi_base_planner/   # 플래너 학습·평가 코드 (step_mppi/: 시뮬레이터·트랙·장애물 배치 모듈)
 └── tln_planner/         # MPPI 예측 필터·TLN 예외상황 대응 (양진우)
 ```
 

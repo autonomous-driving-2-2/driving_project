@@ -44,6 +44,14 @@ class CppPPParams:
     curvature_eps: float = 1e-6
     curvature_base: float = 0.5
     steer_rate_limit: float = 0.42
+    # 속도 명령 모양 (시뮬 P 속도제어 지연 보상): none = 목표 속도 그대로
+    #   bang  : 목표 > 현재 + deadband → cmd_vmax, 목표 < 현재 − deadband → 0, 그 사이는 목표 그대로
+    #   boost : 목표 + gain_up·(목표 − 현재) (가속 쪽), 목표 + gain_down·(목표 − 현재) (감속 쪽), 0..cmd_vmax 로 자름
+    cmd_mode: str = "none"
+    cmd_vmax: float = 12.0
+    cmd_deadband: float = 0.2
+    cmd_gain_up: float = 2.0
+    cmd_gain_down: float = 0.0
 
 
 def local_waypoints(xy, speeds, pose, offset):
@@ -166,6 +174,20 @@ class CppPurePursuit:
             limited = min(limited, allowed)
         return limited
 
+    def _shape_cmd(self, target, v_now):
+        p = self.p
+        if p.cmd_mode == "bang":
+            if target > v_now + p.cmd_deadband:
+                return p.cmd_vmax
+            if target < v_now - p.cmd_deadband:
+                return 0.0
+            return target
+        if p.cmd_mode == "boost":
+            err = target - v_now
+            g = p.cmd_gain_up if err > 0 else p.cmd_gain_down
+            return min(max(target + g * err, 0.0), p.cmd_vmax)
+        return target
+
     def _lat_err_speed(self, speed, lat_e_norm, curv_wp):
         coeff = _clip(self.p.lat_err_coeff, 0.0, 1.0)
         curv = _clip(curv_wp / 0.65, 0.0, 1.0)
@@ -184,17 +206,22 @@ class CppPurePursuit:
         return speed * scale
 
     # ------------------------------------------------------------------ main_loop
-    def __call__(self, path_xy, path_v, obs):
+    def __call__(self, path_xy, path_v, obs, wp_world=None):
+        """wp_world: 이미 월드 좌표로 바꾼 웨이포인트 (ROS 타이밍 흉내: 계획 시점 자세로 변환해 둔 경로를 나중에 추종)."""
         p = self.p
         st = obs["state"]
         pose = (float(st[0]), float(st[1]), float(st[4]))       # base_link (= Gym 상태 x, y, yaw)
         v_now = float(obs["vel"][0])                             # /car_state/odom twist.linear.x
         self.acc_hist.appendleft(float(obs["acc"][0]))
-        try:
-            self.wp = local_waypoints(path_xy, path_v, pose, p.lidar_offset)
-        except ValueError:
-            if self.wp is None:
-                return 0.0, 0.0, {"target": np.zeros(2), "l1": 0.0}
+        if wp_world is not None:
+            self.wp = wp_world
+        else:
+            try:
+                self.wp = local_waypoints(path_xy, path_v, pose, p.lidar_offset)
+            except ValueError:
+                pass
+        if self.wp is None:
+            return 0.0, 0.0, {"target": np.zeros(2), "l1": 0.0}
         wp = self.wp
 
         _, d = self.raceline.frenet(torch.tensor(pose[:2], dtype=torch.float32))
@@ -215,6 +242,8 @@ class CppPurePursuit:
         speed = self._lat_err_speed(speed, lat_e_norm, curv_wp)
         speed = self._heading_speed(speed, pose)
         speed = max(speed, 0.0) if math.isfinite(speed) else 0.0
+        self.last_target = speed                                 # 모양 바꾸기 전 목표 속도 (명령 이력 시험용)
+        speed = self._shape_cmd(speed, v_now)
 
         # lateral
         la_s = (pose[0] + vx * p.speed_lookahead_for_steer, pose[1] + vy * p.speed_lookahead_for_steer)

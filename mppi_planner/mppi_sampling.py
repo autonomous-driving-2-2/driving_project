@@ -131,6 +131,8 @@ class PathCost(nn.Module):
                                                      #   0 = 예전처럼 속도와 무관 relu(여유 − d_i)²
                  collision_a: float = 0.2,           #   속도 곱 collision의 기본 배수 (정지해도 너무 붙는 건 약하게 막음)
                  lat_accel_gamma: float = 1.0,       # lat_accel 링별 할인 γ^i (i = 0..n-1)
+                 raceline_speed_scale: float = 1.0,     # raceline_speed 목표 = 레이스라인 속도 × 이 배율 (2026-11-29)
+                 raceline_speed_mode: str = "sym",     # sym = (v − v_ref)² (기존), below = relu(v_ref − v)² (느릴 때만)
                                                      #   먼 링은 다음 스텝에 다시 계획 → 덜 믿음. 1.0 = 예전과 같음
                  kappa_max: float = 1.35,            # tan(최대 조향 0.4189) / 휠베이스 0.33 [1/m]
                  a_lat_max: float = 8.0,             # 허용 횡가속도 [m/s²]
@@ -153,6 +155,8 @@ class PathCost(nn.Module):
         self.collision_margin = collision_margin
         self.collision_v_ref, self.collision_a = collision_v_ref, collision_a
         self.lat_accel_gamma = lat_accel_gamma
+        self.raceline_speed_mode = raceline_speed_mode
+        self.raceline_speed_scale = raceline_speed_scale
         self.kappa_max, self.a_lat_max = kappa_max, a_lat_max
         self.a_max, self.a_brake, self.v_max = a_max, a_brake, v_max
 
@@ -184,7 +188,11 @@ class PathCost(nn.Module):
             out["raceline_lat"] = (dist2 * ramp).sum(-1)
         else:
             out["raceline_lat"] = dist2.sum(-1)
-        out["raceline_speed"] = ((v - v_ref) ** 2).sum(-1)
+        v_tgt = self.raceline_speed_scale * v_ref                          # 목표 속도 = 레이스라인 속도 × 배율 (기본 1)
+        if self.raceline_speed_mode == "below":
+            out["raceline_speed"] = F.relu(v_tgt - v).pow(2).sum(-1)       # 목표보다 느릴 때만 벌 (빠른 건 벌 없음)
+        else:
+            out["raceline_speed"] = ((v - v_tgt) ** 2).sum(-1)
 
         # --- 장애물·벽 충돌: 각 선분(점 포함)이 라이다 점에 margin보다 가까우면 페널티 ---
         scan = ctx["scan"]
@@ -257,6 +265,29 @@ class PathCost(nn.Module):
         return cost
 
 
+_BSPLINE_NOISE = {}
+
+
+def bspline_noise_basis(n: int, m: int, device=None, dtype=None) -> torch.Tensor:
+    """(n, m) 링 θ 노이즈 = 기저 @ 제어점 z (z = 정규 m 개의 누적합 / √m, 랜덤워크). mppi_base_planner 와 같음 (2026-12-01).
+    3차 clamped B-spline (노트 = 링 번호 균일). 행마다 크기를 smooth 노이즈와 같은 √((i+1)/n) 로 맞춤
+    → 링별 표준편차는 smooth 와 같고 모양만 매끄러움."""
+    key = (n, m, str(device), dtype)
+    if key not in _BSPLINE_NOISE:
+        import numpy as np
+        from scipy.interpolate import BSpline
+        u = np.arange(n, dtype=np.float64)
+        deg = min(3, m - 1)
+        n_int = m - deg - 1
+        inner = np.quantile(u, np.linspace(0, 1, n_int + 2)[1:-1]) if n_int else np.zeros(0)
+        t = np.r_[[u.min()] * (deg + 1), inner, [u.max()] * (deg + 1)]
+        A = BSpline.design_matrix(np.clip(u, t[deg], t[-deg - 1]), t, deg).toarray()
+        A = A @ (np.tril(np.ones((m, m))) / np.sqrt(m))
+        A = A / np.sqrt((A ** 2).sum(1, keepdims=True)) * np.sqrt((np.arange(n) + 1) / n)[:, None]
+        _BSPLINE_NOISE[key] = torch.tensor(A, dtype=dtype or torch.float32, device=device)
+    return _BSPLINE_NOISE[key]
+
+
 def sample_noise(shape, generator=None, kind: str = "iid", device=None, dtype=None) -> torch.Tensor:
     """표준 정규 노이즈 (B, K, n, 2).
 
@@ -266,6 +297,22 @@ def sample_noise(shape, generator=None, kind: str = "iid", device=None, dtype=No
     smooth_vshift: θ 는 smooth 그대로, 속도 v 만 (샘플마다 전 링 공통 이동 + smooth)/√2 ·√2 꼴
             v_i 표준편차 √(0.5 + 0.5·(i+1)/n) → 링1 ≈ 0.74 (smooth 는 0.32): PP 가 명령하는 가까운 링 속도도 탐색
     """
+    if kind.startswith("mixbs"):
+        # mixbs{m}_vshift: 샘플 절반 smooth_vshift, 절반 bspline{m}_vshift (K 축 = shape[-3])
+        K = shape[-3]
+        h = K // 2
+        a = sample_noise((*shape[:-3], h, *shape[-2:]), generator, "smooth_vshift", device, dtype)
+        b = sample_noise((*shape[:-3], K - h, *shape[-2:]), generator, "bspline" + kind[len("mixbs"):], device, dtype)
+        return torch.cat([a, b], dim=-3)
+    if kind.startswith("bspline"):
+        # bspline{m}_vshift: θ 노이즈만 B-spline 제어점 m 개 (랜덤워크), v 는 smooth_vshift 와 같음
+        m = int(kind[len("bspline"):].split("_")[0])
+        n = shape[-2]
+        zc = torch.randn((*shape[:-2], m), generator=generator, device=device, dtype=dtype)
+        zt = zc @ bspline_noise_basis(n, m, device=zc.device, dtype=zc.dtype).T
+        zv = torch.randn((*shape[:-2], n), generator=generator, device=device, dtype=dtype).cumsum(-1) / n ** 0.5
+        shift = torch.randn((*shape[:-2], 1), generator=generator, device=device, dtype=dtype)
+        return torch.stack([zt, (shift + zv) * 0.5 ** 0.5], dim=-1)
     z = torch.randn(shape, generator=generator, device=device, dtype=dtype)
     if kind in ("smooth", "smooth_vshift"):
         z = z.cumsum(dim=-2) / shape[-2] ** 0.5

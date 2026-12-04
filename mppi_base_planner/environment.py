@@ -4,7 +4,7 @@
 경로의 θ, 라이다 빔 각도, 레이스라인/장애물 상대좌표가 모두 이 좌표계를 쓴다.
 Gym 충돌 박스도 라이다 위치가 중심이라, 경로 = 충돌 박스 중심이 지나갈 길이다.
 
-Gym, 트랙, 장애물 배치, 맵 거리장은 step_mppi_f1tenth 코드를 그대로 불러다 쓴다 (수정 없음).
+Gym, 트랙, 장애물 배치, 맵 거리장은 step_mppi/ (Step-MPPI 구현에서 필요한 모듈만 옮겨 온 것, 수정 없음) 를 쓴다.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-STEP_MPPI_ROOT = Path("/home/misys/forza_ws/step_mppi_f1tenth")
+STEP_MPPI_ROOT = Path(__file__).resolve().parent   # step_mppi/ 패키지가 있는 곳
 if str(STEP_MPPI_ROOT) not in sys.path:
     sys.path.insert(0, str(STEP_MPPI_ROOT))
 
@@ -36,7 +36,7 @@ OBS_KEYS = ("scan", "vel", "acc", "hist", "rl", "v0", "laser_pose", "state")
 def load_sim_cfg(map_name: str = "hyhall12"):
     """Gym 물리/맵/센서 설정 (step_mppi와 동일한 값). map_name: race_stack/stack_master/maps 안의 맵 폴더.
     <map>_orig.yaml이 있으면 시뮬레이터처럼 그걸 쓰고, 없으면 <map>.yaml."""
-    cfg = load_config(STEP_MPPI_ROOT / "configs/default.yaml", STEP_MPPI_ROOT / "configs/provisional_test.yaml")
+    cfg = load_config(STEP_MPPI_ROOT / "configs/step_mppi/default.yaml", STEP_MPPI_ROOT / "configs/step_mppi/provisional_test.yaml")
     if map_name != cfg.paths.map_name:
         map_dir = Path(cfg.paths.race_stack) / "stack_master" / "maps" / map_name
         cfg.paths.map_dir, cfg.paths.map_name = str(map_dir), map_name
@@ -117,8 +117,8 @@ class PlannerEnv:
             self.hist.append((v, steer))
         self.prev_bv = None
 
-    def step(self, steer: float, speed: float):
-        self.hist.append((speed, steer))
+    def step(self, steer: float, speed: float, hist_speed: float | None = None):
+        self.hist.append((speed if hist_speed is None else hist_speed, steer))   # hist_speed: 이력에만 다른 값 (시험용)
         _, info = self.gym.step_control(steer, speed)
         return info
 
