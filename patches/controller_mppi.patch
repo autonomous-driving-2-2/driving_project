@@ -900,10 +900,10 @@ index 0000000..1e0ec30
 +}
 diff --git a/controller_cpp/include/raceline_avoider.hpp b/controller_cpp/include/raceline_avoider.hpp
 new file mode 100644
-index 0000000..dd7ace9
+index 0000000..f3a4178
 --- /dev/null
 +++ b/controller_cpp/include/raceline_avoider.hpp
-@@ -0,0 +1,552 @@
+@@ -0,0 +1,628 @@
 +#pragma once
 +// Raceline-relative lateral-offset search (dynamic programming over stations).
 +//
@@ -940,13 +940,14 @@ index 0000000..dd7ace9
 +  double wall_soft_clearance{-1.0};
 +  double anchor_tolerance{0.0};   // >0: start the plan from the previous plan within this of the car // preferred clearance to map walls (<0: same as soft_clearance)
 +  double tight_curve_speed{0.0}, tight_curve_margin{0.25};
-+  double tight_kappa{0.0}, tight_speed{1.6}, tight_ahead{0.0}; // speed cap where |raceline curvature| > tight_kappa (0 = off) // >0: speed cap where driven curvature is within margin of the bound
++  double tight_kappa{0.0}, tight_speed{1.6}, tight_ahead{0.0}, tight_obstacle_range{0.0}; // speed cap where |raceline curvature| > tight_kappa (0 = off) // >0: speed cap where driven curvature is within margin of the bound
 +  double w_hidden{20.0};        // narrow AND not yet visible: may be a dead end
 +  double max_curvature{1.2};    // path curvature bound from lateral motion [1/m]
 +  double w_curvature{0.5};
 +  double late_gain{6.0}, late_distance{2.0};  // late-commitment offset weighting
 +  double commit_offset{0.10};                 // car offset that locks the side [m]
 +  double w_previous_open{3.0};                // side hysteresis before commitment
++  double w_sight{0.0}, sight_goal{4.0}, sight_max{6.0}; // prefer offsets that see further down the raceline (0 = off)
 +  double w_unknown{0.0};                      // per station in unseen space
 +  bool soft_obstacles_only{false};             // soft clearance cost ignores walls
 +  bool contingency{true};
@@ -980,6 +981,7 @@ index 0000000..dd7ace9
 +
 +  void set_raceline(std::vector<RacelinePoint> line) {
 +    if (line.size() < 10) return;
++    sight_.clear();
 +    // Recompute arc length from geometry; close the loop.
 +    line[0].s = 0.0;
 +    for (size_t i = 1; i < line.size(); ++i)
@@ -1041,6 +1043,19 @@ index 0000000..dd7ace9
 +  // Anchoring is for free running only: near obstacles the plan must start
 +  // at the car (anchored detours collided / boxed the car in, seeds 5, 57).
 +  void set_anchor_allowed(bool allowed) { anchor_allowed_ = allowed; }
++  void set_explored(bool explored) { explored_ = explored; }
++  // Static-map wall distance, for the line-of-sight table (w_sight).
++  void set_wall_distance(std::function<double(double,double)> f) { wall_distance_ = std::move(f); sight_.clear(); }
++  double length() const { return length_; }
++  // Largest |raceline curvature| over [s, s+ahead] (central difference).
++  double max_curvature_ahead(double s, double ahead) const {
++    double m = 0.0;
++    for (double l = 0.0; l <= ahead + 1e-9; l += 0.25) {
++      const auto a = at(s + l - 0.25), b = at(s + l + 0.25);
++      m = std::max(m, std::abs(std::atan2(std::sin(b.psi - a.psi), std::cos(b.psi - a.psi)))/0.5);
++    }
++    return m;
++  }
 +  double locate_s(double x, double y) const { double s, d, p; locate(x, y, 0.0, s, d, p); return s < 0 ? s + length_ : s; }
 +
 +  AvoiderResult plan(const State& car,
@@ -1064,6 +1079,7 @@ index 0000000..dd7ace9
 +                       double hard, double extra_slope) {
 +    AvoiderResult out;
 +    if (!ready()) return out;
++    if (p_.w_sight > 0 && sight_.empty() && wall_distance_) build_sight();
 +    // Project the car on the raceline.
 +    double best = std::numeric_limits<double>::infinity(), s0 = 0.0, d0 = 0.0;
 +    const size_t n = line_.size();
@@ -1169,6 +1185,11 @@ index 0000000..dd7ace9
 +        const double late_gain = std::abs(d0) < p_.commit_offset ? p_.late_gain : 0.0;
 +        const double late = 1.0 + late_gain*std::max(0.0, 1.0 - ahead/p_.late_distance);
 +        double node = p_.w_offset*late*d*d;
++        // Blind bends: from some lateral positions the walls hide the
++        // raceline only 1-2 m ahead, from others 4 m. Seeing an obstacle
++        // earlier leaves time to pick its passable side without braking.
++        if (p_.w_sight > 0 && !sight_.empty())
++          node += p_.w_sight*std::max(0.0, p_.sight_goal - sight_at(s0 + ahead, d))/p_.sight_goal;
 +        const double prev = previous_offset(s0 + ahead);
 +        // Side hysteresis only once the car itself has moved to that side;
 +        // before that the side stays open to new information.
@@ -1318,6 +1339,20 @@ index 0000000..dd7ace9
 +      }
 +    }
 +    out.guarded = k_commit > 0;
++    // tight_obstacle_range > 0: slow for a tight bend only when a detected
++    // obstacle lies within that range of the raceline there. An empty bend
++    // is driven at full speed (the always-on cap cost ~1.2 s per lap).
++    std::vector<char> tight_occupied(N+1, 1);
++    // Until the whole track has been seen once (explored_), any tight bend
++    // may hide an obstacle: keep the always-on cap there.
++    if (p_.tight_kappa > 0 && p_.tight_obstacle_range > 0 && explored_) {
++      for (int q = 0; q <= N; ++q) {
++        tight_occupied[q] = 0;
++        if (std::abs(kappa_rl[q]) <= p_.tight_kappa || !obstacle_clearance_) continue;
++        const auto& r = st[q];
++        tight_occupied[q] = obstacle_clearance_(State{r.x, r.y, r.psi, 0.0, 0.0}) < p_.tight_obstacle_range;
++      }
++    }
 +    out.path.reserve(reached+1);
 +    previous_.clear();
 +    for (int k = 0; k <= reached; ++k) {
@@ -1356,7 +1391,8 @@ index 0000000..dd7ace9
 +        // an obstacle in the bend first comes into view (2-3 m before it).
 +        const int na = static_cast<int>(std::round(p_.tight_ahead/p_.station));
 +        bool tight = false;
-+        for (int q = k; q <= std::min(N, k + na) && !tight; ++q) tight = std::abs(kappa_rl[q]) > p_.tight_kappa;
++        for (int q = k; q <= std::min(N, k + na) && !tight; ++q)
++          tight = std::abs(kappa_rl[q]) > p_.tight_kappa && tight_occupied[q];
 +        if (tight) v_curv = std::min(v_curv, p_.tight_speed);
 +      }
 +      // Near the curvature bound the route is pinned (no slack left), so a
@@ -1412,6 +1448,43 @@ index 0000000..dd7ace9
 +  }
 +
 + private:
++  static constexpr double kSightStation = 0.25, kSightLateral = 0.1, kSightHalf = 0.8;
++  static constexpr int kSightCols = 17;
++  // Distance along the raceline that is in line of sight (static walls only)
++  // from each (station, lateral offset).
++  void build_sight() {
++    const int ns = std::max(1, static_cast<int>(std::ceil(length_/kSightStation)));
++    sight_.assign(static_cast<size_t>(ns)*kSightCols, 0.0f);
++    for (int i = 0; i < ns; ++i) {
++      const auto r = at(i*kSightStation);
++      for (int c = 0; c < kSightCols; ++c) {
++        const double d = -kSightHalf + c*kSightLateral;
++        const double x0 = r.x - d*std::sin(r.psi), y0 = r.y + d*std::cos(r.psi);
++        double seen = 0.0;
++        if (wall_distance_(x0, y0) > 0.05) {
++          for (double l = kSightStation; l <= p_.sight_max + 1e-9; l += kSightStation) {
++            const auto t = at(i*kSightStation + l);
++            const int n = static_cast<int>(std::hypot(t.x-x0, t.y-y0)/0.03) + 1;
++            bool clear = true;
++            for (int k = 0; k <= n && clear; ++k)
++              clear = wall_distance_(x0 + (t.x-x0)*k/n, y0 + (t.y-y0)*k/n) > 0.0;
++            if (!clear) break;
++            seen = l;
++          }
++        }
++        sight_[static_cast<size_t>(i)*kSightCols + c] = static_cast<float>(seen);
++      }
++    }
++  }
++  double sight_at(double s, double d) const {
++    const int ns = static_cast<int>(sight_.size()/kSightCols);
++    const int i = static_cast<int>(std::lround(wrap_s(s)/kSightStation)) % ns;
++    const double f = (std::clamp(d, -kSightHalf, kSightHalf) + kSightHalf)/kSightLateral;
++    const int c = std::min(kSightCols - 2, static_cast<int>(f));
++    const double t = f - c;
++    const float* row = &sight_[static_cast<size_t>(i)*kSightCols];
++    return (1.0 - t)*row[c] + t*row[c+1];
++  }
 +  double wrap_s(double s) const { s = std::fmod(s, length_); return s < 0 ? s + length_ : s; }
 +  RacelinePoint at(double s) const {
 +    s = wrap_s(s);
@@ -1447,6 +1520,9 @@ index 0000000..dd7ace9
 +  AvoiderSettings p_;
 +  std::vector<RacelinePoint> line_;
 +  double length_{0.0};
++  bool explored_{true};
++  std::function<double(double,double)> wall_distance_;
++  std::vector<float> sight_;
 +  std::vector<std::pair<double,double>> previous_;
 +  bool anchor_allowed_{true};
 +  std::vector<int> nearest_;
@@ -1458,14 +1534,14 @@ index 0000000..dd7ace9
 +}  // namespace tracking
 diff --git a/controller_cpp/launch/mppi_controller_launch.xml b/controller_cpp/launch/mppi_controller_launch.xml
 new file mode 100644
-index 0000000..4f0b8c9
+index 0000000..09ef758
 --- /dev/null
 +++ b/controller_cpp/launch/mppi_controller_launch.xml
-@@ -0,0 +1,180 @@
+@@ -0,0 +1,200 @@
 +<launch>
 +  <arg name="max_speed" default="8.5"/>
 +  <arg name="map_name" default="berlin"/>
-+  <arg name="max_lat_acc" default="7.75"/>
++  <arg name="max_lat_acc" default="7.0"/>
 +  <arg name="steer_rate" default="3.0"/>
 +  <arg name="collision_radius" default="0.17"/>
 +  <arg name="use_raceline" default="true"/>
@@ -1490,7 +1566,7 @@ index 0000000..4f0b8c9
 +  <arg name="wall_soft_clearance" default="0.5"/>
 +  <arg name="profile_lag" default="0.05"/>
 +  <arg name="dynamic_steer_cap" default="true"/>
-+  <arg name="steer_cap_off" default="false"/>
++  <arg name="steer_cap_off" default="true"/>
 +  <arg name="speed_weight" default="1.0"/>
 +  <arg name="servo_lead" default="true"/>
 +  <arg name="anchor_tolerance" default="0.0"/>
@@ -1501,14 +1577,24 @@ index 0000000..4f0b8c9
 +  <arg name="tight_kappa" default="0.0"/>
 +  <arg name="tight_speed" default="1.6"/>
 +  <arg name="tight_ahead" default="0.0"/>
++  <arg name="tight_obstacle_range" default="0.0"/>
++  <arg name="noise_tight_ahead" default="3.0"/>
++  <arg name="noise_tight_kappa" default="0.6"/>
++  <arg name="steer_noise_tight" default="-1.0"/>
++  <arg name="sight_max" default="6.0"/>
++  <arg name="sight_goal" default="4.0"/>
++  <arg name="w_sight" default="0.0"/>
++  <arg name="race_memory_range" default="6.0"/>
++  <arg name="race_memory_hits" default="3"/>
++  <arg name="race_memory" default="false"/>
 +  <arg name="command_delay" default="0.0"/>
 +  <arg name="astar_fallback" default="false"/>
 +  <arg name="astar_trigger" default="6.0"/>
 +  <arg name="astar_speed" default="1.5"/>
-+  <arg name="seed_speed_gain" default="2.0"/>
++  <arg name="seed_speed_gain" default="4.0"/>
 +  <arg name="seed_blend" default="0.2"/>
-+  <arg name="lat_penalty_ratio" default="1.0"/>
-+  <arg name="speed_preview" default="0.0"/>
++  <arg name="lat_penalty_ratio" default="1.5"/>
++  <arg name="speed_preview" default="0.2"/>
 +  <arg name="clearance_per_speed" default="0.0"/>
 +  <arg name="steer_noise_wide" default="-1.0"/>
 +  <arg name="wide_fraction" default="0.3"/>
@@ -1520,11 +1606,11 @@ index 0000000..4f0b8c9
 +  <arg name="open_lat_ratio" default="1.5"/>
 +  <arg name="open_preview" default="0.2"/>
 +  <arg name="protection_tolerance" default="0.15"/>
-+  <arg name="protection_gain" default="2.5"/>
-+  <arg name="open_end" default="false"/>
-+  <arg name="samples" default="256"/>
++  <arg name="protection_gain" default="0.0"/>
++  <arg name="open_end" default="true"/>
++  <arg name="samples" default="1024"/>
 +  <arg name="horizon" default="40"/>
-+  <arg name="steer_noise" default="0.16"/>
++  <arg name="steer_noise" default="0.04"/>
 +  <arg name="acceleration_noise" default="2.0"/>
 +  <arg name="steer_noise_near" default="-1.0"/>
 +  <arg name="external_tracker" default="false"/>
@@ -1597,6 +1683,16 @@ index 0000000..4f0b8c9
 +    <param name="tight_kappa" value="$(var tight_kappa)"/>
 +    <param name="tight_speed" value="$(var tight_speed)"/>
 +    <param name="tight_ahead" value="$(var tight_ahead)"/>
++    <param name="tight_obstacle_range" value="$(var tight_obstacle_range)"/>
++    <param name="noise_tight_ahead" value="$(var noise_tight_ahead)"/>
++    <param name="noise_tight_kappa" value="$(var noise_tight_kappa)"/>
++    <param name="steer_noise_tight" value="$(var steer_noise_tight)"/>
++    <param name="sight_max" value="$(var sight_max)"/>
++    <param name="sight_goal" value="$(var sight_goal)"/>
++    <param name="w_sight" value="$(var w_sight)"/>
++    <param name="race_memory_range" value="$(var race_memory_range)"/>
++    <param name="race_memory_hits" value="$(var race_memory_hits)"/>
++    <param name="race_memory" value="$(var race_memory)"/>
 +    <param name="command_delay" value="$(var command_delay)"/>
 +    <param name="astar_fallback" value="$(var astar_fallback)"/>
 +    <param name="astar_trigger" value="$(var astar_trigger)"/>
@@ -1656,10 +1752,10 @@ index 0f5db12..ff17a8a 100755
    <depend>nav_msgs</depend>
 diff --git a/controller_cpp/src/mppi_controller_node.cpp b/controller_cpp/src/mppi_controller_node.cpp
 new file mode 100644
-index 0000000..2115f73
+index 0000000..b6537db
 --- /dev/null
 +++ b/controller_cpp/src/mppi_controller_node.cpp
-@@ -0,0 +1,753 @@
+@@ -0,0 +1,798 @@
 +#include "mppi_tracker.hpp"
 +#include "raceline_avoider.hpp"
 +#include "hybrid_astar.hpp"
@@ -1721,6 +1817,9 @@ index 0000000..2115f73
 +    dump_dir_=declare_parameter("dump_dir",std::string(""));
 +    log_period_ms_=declare_parameter("log_period_ms",1000);
 +    memory_seconds_=declare_parameter("obstacle_memory",3.0);
++    race_memory_=declare_parameter("race_memory",false);
++    race_memory_hits_=declare_parameter("race_memory_hits",3);
++    race_memory_range_=declare_parameter("race_memory_range",6.0);
 +    odom_pose_for_scan_=declare_parameter("odom_pose_for_scan",true);
 +    extrapolate_scan_pose_=declare_parameter("extrapolate_scan_pose",true);
 +    avoider_settings_.window=declare_parameter("raceline_window",15.0);
@@ -1751,6 +1850,10 @@ index 0000000..2115f73
 +    avoider_settings_.tight_kappa=declare_parameter("tight_kappa",0.0);
 +    avoider_settings_.tight_speed=declare_parameter("tight_speed",1.6);
 +    avoider_settings_.tight_ahead=declare_parameter("tight_ahead",0.0);
++    avoider_settings_.tight_obstacle_range=declare_parameter("tight_obstacle_range",0.0);
++    avoider_settings_.w_sight=declare_parameter("w_sight",0.0);
++    avoider_settings_.sight_goal=declare_parameter("sight_goal",4.0);
++    avoider_settings_.sight_max=declare_parameter("sight_max",6.0);
 +    command_delay_=declare_parameter("command_delay",0.0);
 +    settings_.profile_lag=declare_parameter("profile_lag",0.15);
 +    settings_.dynamic_steer_cap=declare_parameter("dynamic_steer_cap",false);
@@ -1777,6 +1880,9 @@ index 0000000..2115f73
 +    settings_.acceleration_noise=declare_parameter("acceleration_noise",settings_.acceleration_noise);
 +    steer_noise_near_=declare_parameter("steer_noise_near",-1.0);
 +    noise_near_range_=declare_parameter("noise_near_range",3.0);
++    steer_noise_tight_=declare_parameter("steer_noise_tight",-1.0);
++    noise_tight_kappa_=declare_parameter("noise_tight_kappa",0.6);
++    noise_tight_ahead_=declare_parameter("noise_tight_ahead",3.0);
 +    settings_.acceleration_weight=declare_parameter("acceleration_weight",0.1);
 +    avoider_settings_.clearance_speed_obstacle_range=declare_parameter("clearance_speed_obstacle_range",0.0);
 +    avoider_settings_.contingency=declare_parameter("contingency",false);
@@ -1882,8 +1988,10 @@ index 0000000..2115f73
 +            !std::isfinite(p.y) || !std::isfinite(yaw)) { pose_.reset(); return; }
 +        if (pose_ && std::hypot(p.x-pose_->x,p.y-pose_->y)>1.0) {
 +          tracker_->reset(); last_steer_=0.0; obstacles_.clear(); scan_time_={};
++          race_cells_.clear(); travelled_=0.0;
 +
 +        }
++        if (pose_) { const double step=std::hypot(p.x-pose_->x,p.y-pose_->y); if (step<1.0) travelled_+=step; }
 +        if(pose_slip_ && pose_ && speed_>0.5) {
 +          const double dx=p.x-pose_->x,dy=p.y-pose_->y,d=std::hypot(dx,dy);
 +          if(d>0.005 && d<0.5) {
@@ -2019,6 +2127,7 @@ index 0000000..2115f73
 +    tracker_->set_map(grid);
 +    if (emergency_tracker_) emergency_tracker_->set_map(grid);
 +    grid_=grid;
++    if (avoider_) avoider_->set_wall_distance([grid](double x,double y){ return grid->distance(x,y); });
 +    RCLCPP_INFO(get_logger(),"Static map clearance loaded: %s",filename.c_str());
 +  }
 +  static bool positive(double value) { return std::isfinite(value) && value>0; }
@@ -2124,6 +2233,12 @@ index 0000000..2115f73
 +    if (use_raceline_ && avoider_->ready() && !raceline_mode && speed_>0.05) dump_event("fallback",state,path_);
 +    // Narrow sampling (fast) in the open, wide sampling (more evasive
 +    // candidates) when an obstacle point is close.
++    // Tight bends (the hairpin): wide sampling finds the few-cm passage that
++    // narrow fast-tracking sampling misses; elsewhere keep the base noise.
++    if (steer_noise_tight_>0 && use_raceline_ && avoider_->ready()) {
++      const bool tight=avoider_->max_curvature_ahead(avoider_->locate_s(state.x,state.y),noise_tight_ahead_)>noise_tight_kappa_;
++      tracker_->set_steer_noise(tight ? steer_noise_tight_ : settings_.steer_noise);
++    }
 +    if (steer_noise_near_>0) {
 +      bool near=false;
 +      for (const auto& o:obstacles_)
@@ -2278,6 +2393,27 @@ index 0000000..2115f73
 +      it=(stamp-it->second.time>memory_seconds_ || stamp<it->second.time-1.0) ? memory_.erase(it) : std::next(it);
 +    for (const auto& [key,m]:memory_)
 +      if (std::hypot(m.x-pose_->x,m.y-pose_->y)<2.5) obstacles_.push_back({m.x,m.y});
++    if (!race_memory_) return;
++    // Race memory: obstacles stay put for the whole race, so every non-wall
++    // hit seen in a few scans is kept for the rest of the race. A bend hidden
++    // behind a corner (the hairpin) is then known before it comes into view
++    // on later laps: the plan picks the passable side early and the bend is
++    // only slowed for when something is really there.
++    ++scan_count_;
++    for (size_t i=0;i<message.ranges.size();++i) {
++      const float r=message.ranges[i];
++      if (!std::isfinite(r) || r<message.range_min || r>4.0) continue;
++      const double a=scan_pose_.yaw+message.angle_min+i*message.angle_increment;
++      const double x=lx+r*std::cos(a), y=ly+r*std::sin(a);
++      if (grid_ && grid_->distance(x,y)<0.15) continue;
++      const long cx=std::lround(x/0.1), cy=std::lround(y/0.1);
++      auto& c=race_cells_[(cx<<32) ^ (cy & 0xffffffffL)];
++      if (c.scan!=scan_count_) { c.x=(c.x*c.hits+x)/(c.hits+1); c.y=(c.y*c.hits+y)/(c.hits+1); ++c.hits; c.scan=scan_count_; }
++    }
++    for (const auto& [key,c]:race_cells_)
++      if (c.hits>=race_memory_hits_ && std::hypot(c.x-pose_->x,c.y-pose_->y)<race_memory_range_)
++        obstacles_.push_back({c.x,c.y});
++    if (avoider_) avoider_->set_explored(avoider_->ready() && travelled_>1.05*avoider_->length());
 +  }
 +  void dump_event(const char* kind,const tracking::State& st,const std::vector<tracking::Waypoint>& path) {
 +    if (dump_dir_.empty() || dumps_>=12) return;
@@ -2358,6 +2494,7 @@ index 0000000..2115f73
 +    external_path_pub_->publish(out);
 +  }
 +  double steer_noise_near_{-1.0}, noise_near_range_{3.0};
++  double steer_noise_tight_{-1.0}, noise_tight_kappa_{0.6}, noise_tight_ahead_{3.0};
 +  bool open_relax_{false};
 +  bool curve_relax_{false};
 +  double curve_threshold_{0.5}, curve_lookahead_{4.0};
@@ -2380,6 +2517,10 @@ index 0000000..2115f73
 +  struct Memory { double x,y,time; };
 +  std::unordered_map<long,Memory> memory_;
 +  double memory_seconds_{3.0};
++  struct RaceCell { double x{0.0},y{0.0}; int hits{0}; long scan{-1}; };
++  std::unordered_map<long,RaceCell> race_cells_;
++  bool race_memory_{false}; int race_memory_hits_{3}; double race_memory_range_{6.0};
++  long scan_count_{0}; double travelled_{0.0};
 +  bool odom_pose_for_scan_{true};
 +  bool extrapolate_scan_pose_{true};
 +  std::shared_ptr<const tracking::ClearanceGrid> grid_;

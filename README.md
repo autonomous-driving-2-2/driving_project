@@ -113,13 +113,15 @@ RViz에서 **Add → By topic**으로 `/mppi_controller/reference`(따라가는 
 - 장애물 회피 경로는 장애물과 0.7 m 이상 떨어지는 쪽을 선호합니다(`avoid_soft_clearance`). 벽은 0.5 m입니다(`wall_soft_clearance`). 벽까지 0.7 m로 하면 장애물이 없는 구간에서도 레이스라인을 벗어나 느려집니다. 붙어서 지나가면 좁은 곳 감속이 걸려 오히려 느려집니다.
 - 랩타임 측정 주의: 기록 시각이 가끔 약 1초 건너뛰어(시스템 시계), 그 랩이 약 1초 길게 기록됩니다. "(보정)" 값은 이 건너뜀을 뺀 값입니다.
 - 드물게(약 90회 중 1번) 일부만 보이는 장애물에서 막히는 쪽을 골라 벽에 닿는 경우가 있습니다.
-- 빠른 주행 옵션(기본값 꺼짐): MPPI 속도 제한을 함께 완화하는 조합입니다. 장애물 없는 랩은 8.3~9.2초까지 빨라지지만, 장애물 9개에서는 충돌이 늘어 쓰지 않습니다.
-  - ALL2: `steer_cap_off`, `lat_penalty_ratio` 1.5, `protection_gain` 0, `speed_preview` 0.2, `samples` 1024, `steer_noise` 0.04, `seed_speed_gain` 4, `open_end`. 중앙값 약 9.2초, seed 40개 중 충돌 3번
-  - ALL3: ALL2에서 `steer_cap_off`를 뺀 조합. 중앙값 약 9.95초, seed 40개 중 충돌 4번
-  - 장애물 5개(대회 조건), seed 40개: ALL2 + `max_lat_acc` 7.0 → 중앙값 9.15초, 충돌 1, 멈춤 16 / 현재 기본값 → 10.86초, 충돌 1, 멈춤 6. 멈춤은 대부분 헤어핀입니다.
+- **기본값 = 빠른 주행 조합(ALL2 + 코너한계 7.0).** MPPI 속도 제한을 함께 완화한 조합으로, 완주율보다 랩타임을 우선합니다.
+  - 설정: `steer_cap_off` true, `lat_penalty_ratio` 1.5, `protection_gain` 0, `speed_preview` 0.2, `samples` 1024, `steer_noise` 0.04, `seed_speed_gain` 4, `open_end` true, `max_lat_acc` 7.0
+  - 장애물 5개(대회 조건), seed 40개: 중앙값 9.15초, 충돌 1, 멈춤 16. 멈춤은 거의 전부 s≈24 m 헤어핀입니다.
+  - 안전 우선 설정(이전 기본값)으로 돌리려면: `steer_cap_off:=false lat_penalty_ratio:=1.0 protection_gain:=2.5 speed_preview:=0.0 samples:=256 steer_noise:=0.16 seed_speed_gain:=2.0 open_end:=false max_lat_acc:=7.75` → 10.86초, 충돌 1, 멈춤 6
+  - 장애물 없는 랩은 약 8.4초입니다. 장애물 9개에서는 충돌이 늘어납니다.
 - 알려진 문제: 장애물과 대각선 벽 사이 좁은 틈(s≈15 m)에서 드물게 벽에 닿습니다(검증한 seed 39개 중 1번). 첫 랩에서 멈추는 경우가 있습니다.
 - 멈춤 대부분은 s≈24 m 헤어핀에서 납니다. 바깥으로만 지나갈 수 있는 장애물이 보이는 거리 2~3 m 안에 있을 때입니다(seed 301~320에서 20개 중 6개, 다른 seed 20개에서는 1개).
 - 실험 파라미터(기본값 꺼짐): `anchor_tolerance`/`anchor_obstacle_range`(장애물이 없을 때 직전 경로에서 시작), `hold_on_last_plan`(경로가 잘리면 마지막 경로를 따라 제동), `avoid_max_curvature`, `tight_curve_speed`, `command_delay`, `seed_speed_gain`·`open_end`·`steer_noise`(MPPI 보수성 완화, 함께 켜면 약 0.5초 빠르지만 seed 40개 중 충돌 1), `astar_fallback`(지도 기반 비상 탐색), `detour_lateral_acc`, `clearance_speed_obstacle_range`.
+- 헤어핀 실험 옵션(기본값 꺼짐, 효과가 작아 채택하지 않음): `tight_kappa`/`tight_speed`/`tight_ahead`(급커브 감속), `tight_obstacle_range`(장애물이 있을 때만 감속), `w_sight`(가시거리가 긴 위치 선호), `steer_noise_tight`(급커브에서만 조향 잡음 확대, seed 11개에서 충돌 감소), `race_memory`(본 장애물 기억 — 시뮬레이터는 바퀴마다 장애물을 다시 놓으므로 쓰면 안 됨).
 - 옆으로 비켜 갈 수 있는 범위는 웨이포인트 파일의 트랙 경계값(`d_left`/`d_right`)이 아니라 실제 지도의 벽으로 판단합니다(`map_bounds`, 최대 ±1.4 m). 일부 구간은 경계값이 실제 지도보다 훨씬 좁기 때문입니다.
 - 회피 경로의 곡률은 레이스라인 자체의 곡률과 옆으로 움직이는 곡률을 합친 실제 곡률로 제한합니다(`total_curvature`). 급한 코너 안에서 차가 따라갈 수 없는 S자 경로를 만들지 않습니다.
 - 장애물을 지난 뒤에는 레이스라인으로 급하게 꺾지 않고, 빠른 구간에서는 완만하게 합류합니다(`w_merge`). 늦게 비켜 가기 가중은 차가 레이스라인 위에 있을 때만 적용합니다.
