@@ -105,7 +105,7 @@ class StudentNode:
             self.publish(self.hist[-1][0], 0.0)
             return
         t0 = time.perf_counter()
-        sc, vec = make_obs(self.scan, self.imu_last, list(self.hist), path_ego(self.wp, self.pose))
+        sc, vec = make_obs(self.scan, self.imu_last, list(self.hist), path_ego(self.wp, self.pose, self.ctrl.n_path))
         steer, speed = self.ctrl(sc, vec)
         speed = min(speed, self.a.v_max)
         self.publish(steer, speed)

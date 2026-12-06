@@ -10,25 +10,28 @@
 
 from __future__ import annotations
 
+import os
+
 import numpy as np
 import torch
 import torch.nn as nn
 
 N_BEAM = 270
-N_PATH = 31
+N_PATH = int(os.environ.get("STUDENT_NPATH", 31))   # 경로 점 수 (플래너 링 10 + 차 위치 = 11 점이면 충분, 예전 체크포인트는 31)
 IMU_STD = (0.02, 0.3, 0.3)        # yaw rate [rad/s], ax, ay [m/s²] 잡음
 OUT_SCALE = (0.4, 10.0)            # 조향 [rad], 속도 [m/s] 정규화
 
 
-def path_ego(wp: np.ndarray, pose) -> np.ndarray:
-    """월드 경로 (M, ≥3) → 지금 차 좌표계 (N_PATH, 3) (모자라면 끝 점 반복)."""
+def path_ego(wp: np.ndarray, pose, n: int | None = None) -> np.ndarray:
+    """월드 경로 (M, ≥3) → 지금 차 좌표계 (n, 3) (기본 N_PATH, 모자라면 끝 점 반복)."""
+    n = N_PATH if n is None else n
     x, y, psi = pose
     c, s = np.cos(psi), np.sin(psi)
     dx, dy = wp[:, 0] - x, wp[:, 1] - y
     out = np.stack([c * dx + s * dy, -s * dx + c * dy, wp[:, 2]], -1)
-    if len(out) < N_PATH:
-        out = np.concatenate([out, np.repeat(out[-1:], N_PATH - len(out), 0)], 0)
-    return out[:N_PATH]
+    if len(out) < n:
+        out = np.concatenate([out, np.repeat(out[-1:], n - len(out), 0)], 0)
+    return out[:n]
 
 
 class ImuSim:
@@ -36,12 +39,19 @@ class ImuSim:
 
     def __init__(self, rng):
         self.rng, self.prev = rng, None
+        self.reset()
 
     def reset(self):
         self.prev = None
+        # STUDENT_VX_NOISE="scale,std": ros 모드 ay = v_측정·r 의 v 에 휠 오도메트리 오차 흉내
+        #   (에피소드마다 배율 오차 U(±scale), 틱마다 가우시안 std [m/s])
+        vn = os.environ.get("STUDENT_VX_NOISE")
+        self.vx_scale, self.vx_std = (1.0, 0.0)
+        if vn:
+            sc, sd = (float(x) for x in vn.split(","))
+            self.vx_scale, self.vx_std = 1.0 + self.rng.uniform(-sc, sc), sd
 
     def __call__(self, st, dt):
-        import os
         if os.environ.get("STUDENT_IMU") == "bridge":      # gym_bridge 흉내: 차체 속도 (vx, vy) 의 단순 미분 (구심 항 없음)
             v, r, beta = st[3], st[5], st[6]
             vb = np.array([v * np.cos(beta), v * np.sin(beta)])
@@ -53,7 +63,8 @@ class ImuSim:
             v, r = st[3], st[5]
             ax = 0.0 if self.prev is None else (v - self.prev) / dt
             self.prev = v
-            return np.array([r, ax, v * r]) + self.rng.normal(0, std)
+            v_meas = v * self.vx_scale + (self.rng.normal(0, self.vx_std) if self.vx_std > 0 else 0.0)
+            return np.array([r, ax, v_meas * r]) + self.rng.normal(0, std)
         v, psi, r, beta = st[3], st[4], st[5], st[6]
         vw = np.array([v * np.cos(psi + beta), v * np.sin(psi + beta)])
         a = np.zeros(2) if self.prev is None else (vw - self.prev) / dt
@@ -94,6 +105,7 @@ class StudentCtrl:
 
     def __init__(self, net: StudentNet, device="cpu"):
         self.net, self.device = net.to(device).eval(), device
+        self.n_path = (net.mlp[0].in_features - 9) // 3          # 체크포인트가 학습된 경로 점 수
         self.scale = torch.tensor(OUT_SCALE)
 
     @torch.no_grad()

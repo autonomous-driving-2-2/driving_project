@@ -353,7 +353,8 @@ class _TimedStep:
         g = self.env.gym
         st = np.array(g.env.sim.agents[0].state, dtype=np.float64)
         imu = self.imu(st, max(getattr(self, "_dt_tick", self.T["pp_period"] / 1e3), 1e-3))
-        sc, vec = make_obs(g.scan(), imu, self.hist, path_ego(self.active, (st[0], st[1], st[4])))
+        n_path = getattr(self.stu.get("net"), "n_path", None)                  # 학습된 student 는 자기 점 수, 아니면 N_PATH
+        sc, vec = make_obs(g.scan(), imu, self.hist, path_ego(self.active, (st[0], st[1], st[4]), n_path))
         S = self.stu
         if S.get("ppo") is not None:                                 # 3단계 PPO 수집: 가우시안 탐색, 보상용 진행 s 기록
             P = S["ppo"]
