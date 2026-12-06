@@ -18,6 +18,7 @@ forza_ws/
 ├── tln_planner/         # MPPI 예측 필터·TLN 예외상황 대응 (양진우)
 ├── maps/berlin/         # Berlin 지도와 기준경로
 ├── localization/        # 측위 시험·평가 도구 (양진우)
+├── lab/                 # 실습실 PC 평가 실행 (양진우)
 └── patches/             # race_stack에 적용할 패치
 ```
 
@@ -420,6 +421,8 @@ ros2 launch controller_cpp controller_launch.xml mode:=PP racecar_version:=NUC2 
 ```
 
 **TLN 예외상황 대응**: [tln_planner/README.md](tln_planner/README.md)를 참고합니다.
+
+**실습실 PC 평가**: 후보 컨트롤러(`#11_pp_tracking_mppi_safety`, `#13_learned_controller`)를 GT 없는 측위로 평가 형식대로 돌리는 방법은 [lab/README.md](lab/README.md)를 참고합니다.
 
 ## 작업 규칙
 

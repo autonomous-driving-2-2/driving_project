@@ -25,6 +25,7 @@ roslog/
 *.md
 !/README.md
 !/tln_planner/README.md
+!/lab/README.md
 tuning/specs/
 
 # Controller experiment raw data and local rollback snapshots
