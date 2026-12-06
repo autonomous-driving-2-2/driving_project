@@ -13,6 +13,7 @@ tuning/STOP
 # 체크포인트는 실행용 하나만
 *.pt
 !mppi_planner/checkpoint.pt
+!share_student/*.pt
 
 # 캐시·로그
 __pycache__/
@@ -25,4 +26,5 @@ roslog/
 *.md
 !/README.md
 !/tln_planner/README.md
+!/share_student/RUN.md
 tuning/specs/
