@@ -50,6 +50,33 @@ pp_obs3_seed2026                0          0         -          1  GT_FREE
 ```
 (노트북, 60초 시험 실행 예시. `clean_laps` = 충돌 전 연속 랩 수(최대 10), `best_lap` = 충돌 없는 완주 랩 중 최고)
 
+## 2-1. 오래 돌리기: 충돌해도 계속 (예: 100바퀴)
+
+```bash
+RESET=100 lab/run_lab.sh lab/results/long learned 5 2026 1000     # 약 9초/바퀴 → 1000초
+```
+
+채점기는 충돌하면 차를 영구 정지시키고, 다시 움직이게 하는 일(`/initialpose`)은 운영자에게 맡깁니다.
+`lab/collision_reset.py`가 그 운영자 역할을 합니다(시뮬레이터·race_manager 수정 없음, GT 토픽 사용 없음).
+
+- 충돌(`/sim/collision`)하면 1초 뒤 시뮬레이터 시작 위치로 옮깁니다. 0.5초 뒤 같은 위치를 한 번 더 보냅니다.
+  처음 보낼 때는 측위가 옮기기 전 스캔으로 위치를 잡아 1.3 m 어긋난 적이 있었기 때문입니다.
+- 측위 속도가 10초 넘게 0.3 m/s 아래면(장애물 앞 멈춤) 똑같이 옮기고 따로 셉니다.
+  장애물은 바퀴가 바뀔 때만 새로 놓이므로, 같은 바퀴에서 3번 연속 멈추면 경고합니다(다른 seed 권장).
+- 옮긴 바퀴는 채점기가 무효 처리합니다. 표에는 전체 바퀴 수, 최고·중앙값 랩, 충돌 수, 멈춤 재시작 수가 나옵니다.
+- 손으로 돌릴 때는 터미널 5에서 `cd <결과폴더> && python3 ~/forza_ws/lab/collision_reset.py --laps 100`.
+
+## 2-2. 지연 시간 측정
+
+```bash
+LAT=1 lab/run_lab.sh lab/results/lat "pp learned" 5 2026 90        # 판마다 latency.json
+python3 ~/forza_ws/lab/latency_probe.py --duration 60              # 손으로 돌릴 때 (주행 중 다른 터미널)
+```
+
+토픽별 발행 주기(Hz, 최대 간격)와 도착 지연, 그리고 한 제어 주기의 단계별 지연을 잽니다
+(`scan->pose`, `pose->path`, `path->drive`, 라이다 샘플이 플래너·컨트롤러를 거쳐 명령이 되기까지 `path(scan)->drive`).
+GT 토픽은 읽지 않고, 아무것도 발행하지 않습니다.
+
 ## 3. 손으로 한 판 보기 (터미널 4개)
 
 `lab/setup_lab.sh` 뒤에 각 터미널에서 `source /opt/ros/humble/setup.bash; source ~/forza_ws/race_stack/install/setup.bash; export ROS_DOMAIN_ID=89 ROS_LOCALHOST_ONLY=1`.

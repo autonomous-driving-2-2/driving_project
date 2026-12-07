@@ -12,6 +12,10 @@
 #   STUDENT=student_pr10b_a30.pt  other learned checkpoint (in share_student/)
 #   LAPTOP=1  pins node groups to cores and closes RViz (8-core laptops; leave unset in the lab)
 #   NOVIZ=1   closes RViz on any PC
+#   LAT=1     also runs lab/latency_probe.py: topic rates and sensor-to-command latency (latency.json)
+#   RESET=100 endurance mode: lab/collision_reset.py puts the car back on the start pose after a
+#             collision or a 10 s stop and announces when 100 laps are done; set dur long enough
+#             (about 9 s a lap). The table then counts all laps and collisions of the run.
 FW=$(cd "$(dirname "$0")/.." && pwd); RS="$FW/race_stack"; LAB="$FW/.lab"
 OUT=$(realpath -m "${1:-$FW/lab/results/$(date +%m%d_%H%M)}")
 CTRLS=${2:-"pp learned"}; OBS=${3:-"1 3 5"}; SEEDS=${4:-"2026"}; DUR=${5:-180}
@@ -32,6 +36,7 @@ cleanup() {
     pkill -KILL -x "${name:0:15}" 2>/dev/null
   done
   pkill -KILL -f "$LAB/.*/mppi_planner/(ros_node|student_node).py" 2>/dev/null
+  pkill -INT -f "$FW/lab/collision_reset.py|$FW/lab/latency_probe.py" 2>/dev/null
   sleep 2
 }
 trap 'cleanup; exit 130' INT TERM
@@ -78,14 +83,35 @@ for N in $OBS; do for SEED in $SEEDS; do for C in $CTRLS; do
     start $C_CTL "cd '$LAB/learned/mppi_planner' && python3 student_node.py \
       --checkpoint ../share_student/$STUDENT --imu-mode vr --record ''" ctrl
   fi
+  [ -n "$RESET" ] && start $C_SIM "cd '$RUN' && python3 '$FW/lab/collision_reset.py' --laps $RESET" reset
+  [ -n "$LAT" ] && start $C_PLN "cd '$RUN' && python3 '$FW/lab/latency_probe.py' --duration $((DUR-25)) --period 30" latency
   sleep 20; gt_check
   sleep $((DUR - 20))
   cleanup
 done; done; done
 
-python3 - "$OUT" <<'PY'
-import glob, json, os, sys
-out = sys.argv[1]
+python3 - "$OUT" "$RESET" <<'PY'
+import glob, json, os, statistics, sys
+out, endurance = sys.argv[1], len(sys.argv) > 2 and sys.argv[2] != ''
+if endurance:
+    print(f"\n{'run':28s} {'laps':>5s} {'best':>7s} {'median':>7s} {'collisions':>10s} {'stuck':>5s}  gt")
+    for run in sorted(glob.glob(os.path.join(out, '*_obs*_seed*'))):
+        name = os.path.basename(run)
+        gtf = os.path.join(run, 'gt_check.txt')
+        gt = open(gtf).read().strip() if os.path.exists(gtf) else '?'
+        files = sorted(glob.glob(os.path.join(run, 'race_result', '*.json')))
+        rs = os.path.join(run, 'collision_reset.json')
+        stuck = json.load(open(rs))['stuck_resets'] if os.path.exists(rs) else '-'
+        if not files:
+            print(f'{name:28s} no result  {gt}'); continue
+        d = json.load(open(files[-1]))
+        clean = [l['time'] for l in d['laps'] if not l['total'] and not l.get('partial')]
+        best = f'{min(clean):.3f}' if clean else '-'
+        med = f'{statistics.median(clean):.3f}' if clean else '-'
+        print(f"{name:28s} {d['laps_completed']:5d} {best:>7s} {med:>7s} {d['collisions']['total']:10d} {stuck!s:>5s}  {gt}")
+    print('laps = all completed laps; best/median over clean full laps (reset laps are void);\n'
+          'collisions = scorer count; stuck = resets after a 10 s stop without a collision')
+    sys.exit(0)
 rows = []
 print(f"\n{'run':28s} {'laps':>4s} {'clean_laps':>10s} {'best_lap':>9s} {'collisions':>10s}  gt")
 for run in sorted(glob.glob(os.path.join(out, '*_obs*_seed*'))):
