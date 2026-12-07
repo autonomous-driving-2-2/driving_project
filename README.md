@@ -377,22 +377,6 @@ pf_obs1_seed2026               15         10     10.42          0     0
 | `best_lap` | 무충돌 완주 랩 중 최고 기록(초, 평가 지표) |
 | `reloc` | watchdog이 위치를 다시 잡은 횟수 |
 
-**Claude Code에게 맡길 때:** `~/forza_ws`에서 Claude Code를 열고 아래 글을 그대로 붙여 넣으면 됩니다.
-
-```text
-README.md의 "측위 → 팀원 실행 안내"를 그대로 실행해 줘. 규칙:
-1. 코드와 설정 파일은 고치지 말고, README에 적힌 명령만 실행해.
-2. 1단계 전에 `git -C race_stack status --short`를 보여 줘. particle_filter,
-   utilities/nodes/frenet_odom_republisher, state_estimation 폴더나
-   stack_master/launch/base_system_launch.xml에 내가 만든 수정이 있으면
-   되돌리기 전에 멈추고 물어봐 (git checkout이 그 수정을 지운다).
-3. `git apply --check`나 빌드가 실패하면 멈추고 오류를 보여 줘. 우회하지 마.
-4. 2단계의 A, B, C(가능하면 D) 명령은 한 줄에 약 35분 걸리니 백그라운드로 하나씩 차례로 돌리고,
-   동시에 두 개를 돌리지 마. 실행 중에는 다른 ROS 노드를 띄우지 마.
-5. 끝나면 ~/eval_*.txt 마지막 표를 모아서 보여 주고, reloc이 1 이상인 실행은
-   그 폴더 pf.log의 RELOCALIZED 줄도 같이 보여 줘.
-```
-
 **판단 기준:** A에서 `reloc`은 항상 0입니다. B에서 `reloc`이 0이고 랩 결과가 A와 비슷하면 watchdog은 평소 주행을 방해하지 않는 것입니다
 (노트북 9회에서 확인해 기본값을 켰습니다. 사양 좋은 PC에서도 같은지 확인하는 단계입니다). B에서 `reloc`이 1 이상이면 그 실행 폴더(`~/eval_wd_on/pf_obs*_seed*/`)의 `pf.log`에서 `RELOCALIZED` 줄을 함께 보내 주세요.
 
