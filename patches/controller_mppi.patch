@@ -184,10 +184,10 @@ index 0000000..7bbd226
 +}  // namespace tracking
 diff --git a/controller_cpp/include/mppi_tracker.hpp b/controller_cpp/include/mppi_tracker.hpp
 new file mode 100644
-index 0000000..1e0ec30
+index 0000000..0fe6f93
 --- /dev/null
 +++ b/controller_cpp/include/mppi_tracker.hpp
-@@ -0,0 +1,710 @@
+@@ -0,0 +1,712 @@
 +#pragma once
 +#include <algorithm>
 +#include <array>
@@ -205,6 +205,7 @@ index 0000000..1e0ec30
 +struct Control { double acceleration{0.0}, steer{0.0}; };
 +struct Settings {
 +  bool replan_speed{false};
++  bool wide_curvature_window{false};  // use raceline_curvature_window for every path (noisy external planner paths)
 +  int samples{256}, horizon{24};
 +  double dt{0.05}, wheelbase{0.3302}, rear_length{0.17145};
 +  double max_speed{3.0}, max_steer{0.4189}, steer_rate{1.5};
@@ -318,7 +319,7 @@ index 0000000..1e0ec30
 +    // (up to ~0.8 1/m) and slowed every bend. Three points on a circle give
 +    // its exact curvature at any spacing, so the wider window keeps real
 +    // bends and drops only the grid noise (planner-mode paths keep 0.35 m).
-+    const double window=std::min(respect_input ? p_.raceline_curvature_window : 0.35,s.back()/3.0);
++    const double window=std::min((respect_input || p_.wide_curvature_window) ? p_.raceline_curvature_window : 0.35,s.back()/3.0);
 +    for(size_t i=0;i<path.size();++i) {
 +      const double center=std::clamp(s[i],window,s.back()-window);
 +      const auto a=at(center-window),b=at(center),c=at(center+window);
@@ -599,6 +600,7 @@ index 0000000..1e0ec30
 +  void set_steer_noise(double v) { p_.steer_noise=v; }
 +  // Situation-dependent limits of the same controller (no output switching):
 +  // relaxed in the open, the conservative values near obstacles.
++  void set_caps(double max_speed,double lateral_acceleration) { p_.max_speed=max_speed; p_.lateral_acceleration=lateral_acceleration; }
 +  void set_limits(bool cap_off,double lat_ratio,double prot_gain,double preview) {
 +    p_.steer_cap_off=cap_off; p_.lat_penalty_ratio=lat_ratio; p_.protection_gain=prot_gain; p_.speed_preview=preview;
 +  }
@@ -900,10 +902,10 @@ index 0000000..1e0ec30
 +}
 diff --git a/controller_cpp/include/raceline_avoider.hpp b/controller_cpp/include/raceline_avoider.hpp
 new file mode 100644
-index 0000000..f3a4178
+index 0000000..77f9f08
 --- /dev/null
 +++ b/controller_cpp/include/raceline_avoider.hpp
-@@ -0,0 +1,628 @@
+@@ -0,0 +1,688 @@
 +#pragma once
 +// Raceline-relative lateral-offset search (dynamic programming over stations).
 +//
@@ -917,6 +919,7 @@ index 0000000..f3a4178
 +#include <functional>
 +#include <limits>
 +#include <vector>
++#include <array>
 +#include "mppi_tracker.hpp"
 +
 +namespace tracking {
@@ -948,6 +951,7 @@ index 0000000..f3a4178
 +  double commit_offset{0.10};                 // car offset that locks the side [m]
 +  double w_previous_open{3.0};                // side hysteresis before commitment
 +  double w_sight{0.0}, sight_goal{4.0}, sight_max{6.0}; // prefer offsets that see further down the raceline (0 = off)
++  double w_time{0.0};  // cost of the time a narrow pass loses to the clearance speed limit (0 = off)
 +  double w_unknown{0.0};                      // per station in unseen space
 +  bool soft_obstacles_only{false};             // soft clearance cost ignores walls
 +  bool contingency{true};
@@ -958,6 +962,10 @@ index 0000000..f3a4178
 +  double visibility_braking{5.0};  // stop-before-unseen deceleration [m/s^2]
 +  double visibility_margin{0.6};   // [m]
 +  double visibility_floor{1.2};    // [m/s]
++  // Blind tight bends: where the raceline is tightly curved before the line of
++  // sight ends, stop earlier and more gently, so a late obstacle leaves room to
++  // keep turning (stopping mid-hairpin pointed the car at the outer wall).
++  double blind_kappa{0.0}, blind_braking{3.0}, blind_margin{0.9}; // 0 = off
 +  double min_length{0.25};         // shorter results fall back to the planner [m]
 +  // Narrow passages are taken slowly: v <= base + gain*(clearance - hard).
 +  double clearance_speed_base{2.2}, clearance_speed_gain{17.0};
@@ -1044,6 +1052,44 @@ index 0000000..f3a4178
 +  // at the car (anchored detours collided / boxed the car in, seeds 5, 57).
 +  void set_anchor_allowed(bool allowed) { anchor_allowed_ = allowed; }
 +  void set_explored(bool explored) { explored_ = explored; }
++  void set_max_speed(double v) { p_.max_speed = v; }
++  // Continuation of a short external path ending at (x, y): the raceline
++  // beyond that point, its lateral offset fading to zero over `blend` m.
++  // Returns (x, y, raceline speed) every 0.25 m for `length` m.
++  std::vector<std::array<double,3>> extend(double x, double y, double length, double blend) const {
++    std::vector<std::array<double,3>> out;
++    if (!ready()) return out;
++    double s, d, psi; locate(x, y, 0.0, s, d, psi);
++    if (std::abs(d) > 1.5) return out;
++    for (double l = 0.25; l <= length + 1e-9; l += 0.25) {
++      const double dd = d*std::max(0.0, 1.0 - l/std::max(0.25, blend));
++      const auto r = at(s + l);
++      out.push_back({r.x - dd*std::sin(r.psi), r.y + dd*std::cos(r.psi), r.speed});
++    }
++    return out;
++  }
++  // Rejoin path for a car far off the raceline (|d| beyond what the DP and
++  // extend() accept): a straight-line merge from the car to the raceline
++  // `join` m further along (at least 2|d|), then the raceline itself.
++  // Returns (x, y, raceline speed) every 0.25 m, `length` m in total.
++  std::vector<std::array<double,3>> rejoin(double x, double y, double length, double join) const {
++    std::vector<std::array<double,3>> out;
++    if (!ready()) return out;
++    double s, d, psi; locate(x, y, 0.0, s, d, psi);
++    const double lj = std::max(join, 2.0*std::abs(d));
++    const auto g = at(s + lj);
++    const double merge = std::hypot(g.x - x, g.y - y);
++    for (double l = 0.25; l <= length + 1e-9; l += 0.25) {
++      if (l < merge) {
++        const double t = l/merge;
++        out.push_back({x + t*(g.x - x), y + t*(g.y - y), g.speed});
++      } else {
++        const auto r = at(s + lj + (l - merge));
++        out.push_back({r.x, r.y, r.speed});
++      }
++    }
++    return out;
++  }
 +  // Static-map wall distance, for the line-of-sight table (w_sight).
 +  void set_wall_distance(std::function<double(double,double)> f) { wall_distance_ = std::move(f); sight_.clear(); }
 +  double length() const { return length_; }
@@ -1239,6 +1285,13 @@ index 0000000..f3a4178
 +          float& c = cache[at3(k, j, q)];
 +          if (c < 0) c = static_cast<float>(edge_clearance(r, d, rate, ahead));
 +          if (c < need) continue;
++          // Time cost: a pass hugging an obstacle is short but the narrow-place
++          // speed limit makes it slow; a slightly wider pass is often faster.
++          if (p_.w_time > 0) {
++            const double vr = std::max(0.5, std::min(r.speed*p_.speed_scale, p_.max_speed));
++            const double vc = std::max(0.5, p_.clearance_speed_base + p_.clearance_speed_gain*std::max(0.0, c - hard));
++            total += p_.w_time*p_.station*(1.0/std::min(vr, vc) - 1.0/vr);
++          }
 +          // Soft "keep away" preference only from scan obstacles, whose far
 +          // side is uncertain. Walls are exact in the map and already bound
 +          // by the hard margin and the narrow-place speed limit; counting
@@ -1353,6 +1406,12 @@ index 0000000..f3a4178
 +        tight_occupied[q] = obstacle_clearance_(State{r.x, r.y, r.psi, 0.0, 0.0}) < p_.tight_obstacle_range;
 +      }
 +    }
++    // Largest |raceline curvature| from each station to the end of sight.
++    const int kv_end = std::min(reached, static_cast<int>(std::floor(visible_s/p_.station)));
++    std::vector<double> blind_tail(reached+1, 0.0);
++    if (p_.blind_kappa > 0)
++      for (int k = kv_end; k >= 0; --k)
++        blind_tail[k] = std::max(std::abs(kappa_rl[k]), k < kv_end ? blind_tail[k+1] : 0.0);
 +    out.path.reserve(reached+1);
 +    previous_.clear();
 +    for (int k = 0; k <= reached; ++k) {
@@ -1360,8 +1419,11 @@ index 0000000..f3a4178
 +      const double x = (k == 0 && !anchored) ? car.x : r.x - d[k]*std::sin(r.psi);
 +      const double y = (k == 0 && !anchored) ? car.y : r.y + d[k]*std::cos(r.psi);
 +      const double ahead = k*p_.station;
-+      const double v_vis = std::sqrt(2.0*p_.visibility_braking*
-+                                     std::max(0.0, visible_s - ahead - p_.visibility_margin));
++      double v_vis = std::sqrt(2.0*p_.visibility_braking*
++                               std::max(0.0, visible_s - ahead - p_.visibility_margin));
++      if (p_.blind_kappa > 0 && k <= kv_end && blind_tail[k] >= p_.blind_kappa)
++        v_vis = std::min(v_vis, std::sqrt(2.0*p_.blind_braking*
++                                          std::max(0.0, visible_s - ahead - p_.blind_margin)));
 +      // Keep a small positive floor so the tracker does not read a hard stop
 +      // (speed<=0.01 is an explicit stop) unless the line of sight truly ends.
 +      // Narrow-place limit counts walls only within reach of an obstacle:
@@ -1534,10 +1596,10 @@ index 0000000..f3a4178
 +}  // namespace tracking
 diff --git a/controller_cpp/launch/mppi_controller_launch.xml b/controller_cpp/launch/mppi_controller_launch.xml
 new file mode 100644
-index 0000000..09ef758
+index 0000000..a8ea936
 --- /dev/null
 +++ b/controller_cpp/launch/mppi_controller_launch.xml
-@@ -0,0 +1,200 @@
+@@ -0,0 +1,242 @@
 +<launch>
 +  <arg name="max_speed" default="8.5"/>
 +  <arg name="map_name" default="berlin"/>
@@ -1545,6 +1607,17 @@ index 0000000..09ef758
 +  <arg name="steer_rate" default="3.0"/>
 +  <arg name="collision_radius" default="0.17"/>
 +  <arg name="use_raceline" default="true"/>
++  <arg name="planner_fallback" default="false"/>
++  <!-- Odometry for speed, yaw rate and the scan-time pose: the localization output
++       (PF pose forward-predicted with the EKF, map frame). /car_state/odom_GT is ground
++       truth, for A/B comparisons only. -->
++  <arg name="odom_topic" default="/car_state/odom"/>
++  <arg name="creep_recovery" default="true"/>
++  <arg name="creep_speed" default="1.5"/>
++  <arg name="creep_length" default="4.0"/>
++  <arg name="creep_blend" default="2.0"/>
++  <arg name="creep_delay" default="0.5"/>
++  <arg name="creep_trigger" default="0.3"/>
 +  <arg name="raceline_speed_scale" default="1.0"/>
 +  <arg name="avoid_hard_clearance" default="0.18"/>
 +  <arg name="visibility_braking" default="7.0"/>
@@ -1554,6 +1627,9 @@ index 0000000..09ef758
 +  <arg name="clearance_speed_base" default="2.2"/>
 +  <arg name="profile_braking" default="6.0"/>
 +  <arg name="visibility_floor" default="1.2"/>
++  <arg name="blind_kappa" default="0.0"/>
++  <arg name="blind_braking" default="3.0"/>
++  <arg name="blind_margin" default="0.9"/>
 +  <arg name="clearance_speed_gain_avoid" default="17.0"/>
 +  <arg name="raceline_curvature_window" default="0.8"/>
 +  <arg name="late_gain" default="6.0"/>
@@ -1571,7 +1647,7 @@ index 0000000..09ef758
 +  <arg name="servo_lead" default="true"/>
 +  <arg name="anchor_tolerance" default="0.0"/>
 +  <arg name="anchor_obstacle_range" default="6.0"/>
-+  <arg name="hold_on_last_plan" default="false"/>
++  <arg name="hold_on_last_plan" default="true"/>
 +  <arg name="avoid_max_curvature" default="1.2"/>
 +  <arg name="tight_curve_speed" default="0.0"/>
 +  <arg name="tight_kappa" default="0.0"/>
@@ -1584,6 +1660,15 @@ index 0000000..09ef758
 +  <arg name="sight_max" default="6.0"/>
 +  <arg name="sight_goal" default="4.0"/>
 +  <arg name="w_sight" default="0.0"/>
++  <arg name="w_time" default="0.0"/>
++  <arg name="planner_open_end" default="false"/>
++  <arg name="planner_blend" default="3.0"/>
++  <arg name="planner_extend" default="0.0"/>
++  <arg name="wide_curvature_window" default="false"/>
++  <arg name="open_visible" default="5.0"/>
++  <arg name="open_obstacle_range" default="8.0"/>
++  <arg name="open_lat_acc" default="9.0"/>
++  <arg name="open_max_speed" default="-1.0"/>
 +  <arg name="race_memory_range" default="6.0"/>
 +  <arg name="race_memory_hits" default="3"/>
 +  <arg name="race_memory" default="false"/>
@@ -1646,11 +1731,18 @@ index 0000000..09ef758
 +    <param name="path_weight" value="$(var path_weight)"/>
 +    <param name="temperature" value="$(var temperature)"/>
 +    <param name="heading_weight" value="3.0"/>
-+    <param name="odom_topic" value="/car_state/odom_GT"/>
++    <param name="odom_topic" value="$(var odom_topic)"/>
 +    <param name="estimate_slip_from_pose" value="true"/>
 +    <param name="horizon" value="$(var horizon)"/>
 +    <param name="collision_radius" value="$(var collision_radius)"/>
 +    <param name="use_raceline" value="$(var use_raceline)"/>
++    <param name="planner_fallback" value="$(var planner_fallback)"/>
++    <param name="creep_recovery" value="$(var creep_recovery)"/>
++    <param name="creep_speed" value="$(var creep_speed)"/>
++    <param name="creep_length" value="$(var creep_length)"/>
++    <param name="creep_blend" value="$(var creep_blend)"/>
++    <param name="creep_delay" value="$(var creep_delay)"/>
++    <param name="creep_trigger" value="$(var creep_trigger)"/>
 +    <param name="raceline_speed_scale" value="$(var raceline_speed_scale)"/>
 +    <param name="raceline_window" value="15.0"/>
 +    <param name="avoid_hard_clearance" value="$(var avoid_hard_clearance)"/>
@@ -1660,6 +1752,9 @@ index 0000000..09ef758
 +    <param name="clearance_speed_base" value="$(var clearance_speed_base)"/>
 +    <param name="profile_braking" value="$(var profile_braking)"/>
 +    <param name="visibility_floor" value="$(var visibility_floor)"/>
++    <param name="blind_kappa" value="$(var blind_kappa)"/>
++    <param name="blind_braking" value="$(var blind_braking)"/>
++    <param name="blind_margin" value="$(var blind_margin)"/>
 +    <param name="clearance_speed_gain_avoid" value="$(var clearance_speed_gain_avoid)"/>
 +    <param name="raceline_curvature_window" value="$(var raceline_curvature_window)"/>
 +    <param name="late_gain" value="$(var late_gain)"/>
@@ -1690,6 +1785,15 @@ index 0000000..09ef758
 +    <param name="sight_max" value="$(var sight_max)"/>
 +    <param name="sight_goal" value="$(var sight_goal)"/>
 +    <param name="w_sight" value="$(var w_sight)"/>
++    <param name="w_time" value="$(var w_time)"/>
++    <param name="planner_open_end" value="$(var planner_open_end)"/>
++    <param name="planner_blend" value="$(var planner_blend)"/>
++    <param name="planner_extend" value="$(var planner_extend)"/>
++    <param name="wide_curvature_window" value="$(var wide_curvature_window)"/>
++    <param name="open_visible" value="$(var open_visible)"/>
++    <param name="open_obstacle_range" value="$(var open_obstacle_range)"/>
++    <param name="open_lat_acc" value="$(var open_lat_acc)"/>
++    <param name="open_max_speed" value="$(var open_max_speed)"/>
 +    <param name="race_memory_range" value="$(var race_memory_range)"/>
 +    <param name="race_memory_hits" value="$(var race_memory_hits)"/>
 +    <param name="race_memory" value="$(var race_memory)"/>
@@ -1752,10 +1856,10 @@ index 0f5db12..ff17a8a 100755
    <depend>nav_msgs</depend>
 diff --git a/controller_cpp/src/mppi_controller_node.cpp b/controller_cpp/src/mppi_controller_node.cpp
 new file mode 100644
-index 0000000..b6537db
+index 0000000..b9fe92c
 --- /dev/null
 +++ b/controller_cpp/src/mppi_controller_node.cpp
-@@ -0,0 +1,798 @@
+@@ -0,0 +1,872 @@
 +#include "mppi_tracker.hpp"
 +#include "raceline_avoider.hpp"
 +#include "hybrid_astar.hpp"
@@ -1790,6 +1894,7 @@ index 0000000..b6537db
 +    settings_.dt=declare_parameter("dt",0.05);
 +    settings_.max_speed=declare_parameter("max_speed",3.0);
 +    settings_.replan_speed=declare_parameter("replan_speed",false);
++    settings_.wide_curvature_window=declare_parameter("wide_curvature_window",false);
 +    settings_.acceleration=declare_parameter("max_acceleration",2.0);
 +    settings_.braking=declare_parameter("max_braking",5.0);
 +    settings_.lateral_acceleration=declare_parameter("max_lat_acc",3.0);
@@ -1814,6 +1919,13 @@ index 0000000..b6537db
 +    const auto odom_topic=declare_parameter("odom_topic",std::string("/car_state/odom"));
 +    pose_slip_=declare_parameter("estimate_slip_from_pose",false);
 +    use_raceline_=declare_parameter("use_raceline",true);
++    planner_fallback_=declare_parameter("planner_fallback",false);
++    creep_recovery_=declare_parameter("creep_recovery",false);
++    creep_speed_=declare_parameter("creep_speed",1.5);
++    creep_length_=declare_parameter("creep_length",4.0);
++    creep_blend_=declare_parameter("creep_blend",2.0);
++    creep_delay_=declare_parameter("creep_delay",0.5);
++    creep_trigger_=declare_parameter("creep_trigger",0.3);
 +    dump_dir_=declare_parameter("dump_dir",std::string(""));
 +    log_period_ms_=declare_parameter("log_period_ms",1000);
 +    memory_seconds_=declare_parameter("obstacle_memory",3.0);
@@ -1852,6 +1964,7 @@ index 0000000..b6537db
 +    avoider_settings_.tight_ahead=declare_parameter("tight_ahead",0.0);
 +    avoider_settings_.tight_obstacle_range=declare_parameter("tight_obstacle_range",0.0);
 +    avoider_settings_.w_sight=declare_parameter("w_sight",0.0);
++    avoider_settings_.w_time=declare_parameter("w_time",0.0);
 +    avoider_settings_.sight_goal=declare_parameter("sight_goal",4.0);
 +    avoider_settings_.sight_max=declare_parameter("sight_max",6.0);
 +    command_delay_=declare_parameter("command_delay",0.0);
@@ -1881,6 +1994,15 @@ index 0000000..b6537db
 +    steer_noise_near_=declare_parameter("steer_noise_near",-1.0);
 +    noise_near_range_=declare_parameter("noise_near_range",3.0);
 +    steer_noise_tight_=declare_parameter("steer_noise_tight",-1.0);
++    open_max_speed_=declare_parameter("open_max_speed",-1.0);
++    // External planner path (/local_waypoints): true = its end is not a stop
++    // point, so speed comes from our curvature/brake limits along its shape.
++    planner_open_end_=declare_parameter("planner_open_end",false);
++    planner_extend_=declare_parameter("planner_extend",0.0);
++    planner_blend_=declare_parameter("planner_blend",3.0);
++    open_lat_acc_=declare_parameter("open_lat_acc",9.0);
++    open_obstacle_range_=declare_parameter("open_obstacle_range",8.0);
++    open_visible_=declare_parameter("open_visible",5.0);
 +    noise_tight_kappa_=declare_parameter("noise_tight_kappa",0.6);
 +    noise_tight_ahead_=declare_parameter("noise_tight_ahead",3.0);
 +    settings_.acceleration_weight=declare_parameter("acceleration_weight",0.1);
@@ -1903,6 +2025,9 @@ index 0000000..b6537db
 +    // close the track (generator keeps >= 0.41 m), so a hidden one needs a
 +    // swerve, not a stop; 1.2 m/s made the car crawl into every blind bend.
 +    avoider_settings_.visibility_floor=declare_parameter("visibility_floor",1.2);
++    avoider_settings_.blind_kappa=declare_parameter("blind_kappa",0.0);
++    avoider_settings_.blind_braking=declare_parameter("blind_braking",3.0);
++    avoider_settings_.blind_margin=declare_parameter("blind_margin",0.9);
 +    avoider_settings_.clearance_speed_gain=declare_parameter("clearance_speed_gain_avoid",17.0);
 +    avoider_=std::make_unique<tracking::RacelineAvoider>(avoider_settings_);
 +    astar_enabled_=declare_parameter("astar_fallback",false);
@@ -2153,19 +2278,35 @@ index 0000000..b6537db
 +      RCLCPP_WARN_THROTTLE(get_logger(),*get_clock(),2000,"All inputs paused together; holding state");
 +      return;
 +    }
-+    if (!pose_ || path_.size()<2 || !std::isfinite(speed_) ||
++    // Single planner (default): only our raceline planner, so the external
++    // /local_waypoints path is neither required nor used.
++    const bool single_planner=use_raceline_ && !planner_fallback_;
++    const bool path_ok=single_planner ? avoider_->ready()
++                                      : (path_.size()>=2 && fresh(path_time_,start));
++    if (!pose_ || !path_ok || !std::isfinite(speed_) ||
 +        !std::isfinite(yaw_rate_) || !std::isfinite(slip_) ||
-+        !fresh(path_time_,start)||!fresh(pose_time_,start)||
++        !fresh(pose_time_,start)||
 +        !fresh(odom_time_,start)||!fresh(scan_time_,start)) {
 +      tracker_->reset();
 +
 +      publish(0.0,last_steer_);
-+      RCLCPP_WARN_THROTTLE(get_logger(),*get_clock(),2000,"Waiting for fresh map path, pose, odometry and scan");
++      RCLCPP_WARN_THROTTLE(get_logger(),*get_clock(),2000,"Waiting for raceline/path, fresh pose, odometry and scan");
 +      return;
 +    }
 +    tracking::State state{pose_->x,pose_->y,yaw_,std::max(0.0,speed_),last_steer_,yaw_rate_,slip_};
 +    // Plan from where the car will be when this command takes effect.
 +    if (command_delay_>0) state=tracker_->predict(state,last_steer_,last_speed_cmd_,command_delay_);
++    // Open road: with no obstacle point within open_obstacle_range and a long
++    // line of sight (last plan), drive with higher speed caps; otherwise the
++    // base caps. Same controller, only its limits change.
++    if (open_max_speed_>0) {
++      bool open=last_visible_>=open_visible_;
++      for (const auto& o:obstacles_)
++        if (open && std::hypot(o.x-state.x,o.y-state.y)<open_obstacle_range_) open=false;
++      const double vmax=open ? open_max_speed_ : settings_.max_speed;
++      tracker_->set_caps(vmax, open ? open_lat_acc_ : settings_.lateral_acceleration);
++      avoider_->set_max_speed(vmax);
++    }
 +    tracking::AvoiderResult plan;
 +    if (use_raceline_ && avoider_->ready()) {
 +      const auto clearance=[this](const tracking::State& s){ return tracker_->clearance(s,obstacles_); };
@@ -2180,6 +2321,7 @@ index 0000000..b6537db
 +        avoider_->set_anchor_allowed(clear_ahead);
 +      }
 +      plan=avoider_->plan(state,clearance,visible,obstacle_clearance);
++      last_visible_=plan.visible;
 +      // Blocked within precision_trigger metres with the conservative body:
 +      // retry with the exact rectangle; if that gets further, follow it at
 +      // walking pace. Narrow staggered pairs (~0.7 m apart) need this.
@@ -2227,7 +2369,9 @@ index 0000000..b6537db
 +      if (raceline_mode) dp_fail_since_={};
 +      else {
 +        if (dp_fail_since_==Clock::time_point{}) dp_fail_since_=start;
-+        hold=std::chrono::duration<double>(start-dp_fail_since_).count()<1.5;
++        // Without the fallback planner a DP failure always brakes in place
++        // and keeps re-planning; with it, 1.5 s of failure hands over.
++        hold=!planner_fallback_ || std::chrono::duration<double>(start-dp_fail_since_).count()<1.5;
 +      }
 +    }
 +    if (use_raceline_ && avoider_->ready() && !raceline_mode && speed_>0.05) dump_event("fallback",state,path_);
@@ -2289,25 +2433,53 @@ index 0000000..b6537db
 +      result=tracker_->solve(state,brake,obstacles_,true,true);
 +      held_on_plan=result.feasible;
 +    }
-+    if (held_on_plan) {
++    // External planner path, optionally continued along the raceline so the
++    // tracker's 2 s horizon has a path to plan speed on (short 4 m paths).
++    std::vector<tracking::Waypoint> planner_path=path_;
++    if (!raceline_mode && planner_extend_>0 && avoider_->ready() && path_.size()>=2) {
++      for (const auto& q:avoider_->extend(path_.back().x,path_.back().y,planner_extend_,planner_blend_))
++        planner_path.push_back({q[0],q[1],q[2]});
++    }
++    // Creep recovery: the DP has found nothing for creep_delay s and the car is
++    // (almost) stopped. Give the tracker a short, slow reference along the
++    // raceline from the car's own offset, as the old learned fallback did;
++    // the tracker's sampled rollouts find the collision-free squeeze.
++    bool creeping=false;
++    if (!held_on_plan && hold && creep_recovery_ && speed_<creep_trigger_ &&
++        dp_fail_since_!=Clock::time_point{} &&
++        std::chrono::duration<double>(start-dp_fail_since_).count()>=creep_delay_) {
++      std::vector<tracking::Waypoint> creep{{state.x,state.y,creep_speed_}};
++      auto ahead=avoider_->extend(state.x,state.y,creep_length_,creep_blend_);
++      // Far off the raceline (e.g. after a localization jump): merge back
++      // straight to the line instead.
++      if (ahead.empty()) ahead=avoider_->rejoin(state.x,state.y,creep_length_,creep_blend_);
++      for (const auto& q:ahead)
++        creep.push_back({q[0],q[1],std::min(q[2],creep_speed_)});
++      if (creep.size()>=3) {
++        tracker_->set_precision(false);
++        result=tracker_->solve(state,creep,obstacles_,false,true);
++        creeping=result.feasible;
++      }
++    }
++    if (held_on_plan || creeping) {
 +    } else if (hold) {
 +      // Brake in place (zero-speed path through the car keeps steering stable).
 +      std::vector<tracking::Waypoint> stop{{state.x,state.y,0.0},
 +        {state.x+0.3*std::cos(yaw_),state.y+0.3*std::sin(yaw_),0.0}};
 +      result=tracker_->solve(state,stop,obstacles_);
 +    } else result=raceline_mode ? tracker_->solve(state,plan.path,obstacles_,true,!plan.full)
-+                                : tracker_->solve(state,path_,obstacles_);
++                                : tracker_->solve(state,planner_path,obstacles_,false,!planner_open_end_);
 +    if (result.emergency && emergency_tracker_ && emergency_braking_>settings_.braking) {
 +      emergency_tracker_->set_precision(tracker_->precision());
 +      auto rescue=raceline_mode ? emergency_tracker_->solve(state,plan.path,obstacles_,true,!plan.full)
-+                                : emergency_tracker_->solve(state,path_,obstacles_);
++                                : emergency_tracker_->solve(state,planner_path,obstacles_,false,!planner_open_end_);
 +      if (rescue.feasible) {
 +        RCLCPP_WARN_THROTTLE(get_logger(),*get_clock(),500,
 +          "[MPPI_CONTROL] emergency rescue with real braking: safe_samples=%d",rescue.feasible_samples);
 +        result=rescue;
 +      }
 +    }
-+    const char* mode=hold ? "hold" : !raceline_mode ? "planner" : astar_used ? "astar" : tracker_->precision() ? "precise" : plan.guarded ? "guarded" :
++    const char* mode=creeping ? "creep" : hold ? "hold" : !raceline_mode ? "planner" : astar_used ? "astar" : tracker_->precision() ? "precise" : plan.guarded ? "guarded" :
 +                     plan.relaxed ? "relaxed" : (plan.max_offset>0.02 ? "avoid" : "raceline");
 +    if (raceline_mode) publish_reference(plan.path);
 +    const double milliseconds=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
@@ -2495,6 +2667,12 @@ index 0000000..b6537db
 +  }
 +  double steer_noise_near_{-1.0}, noise_near_range_{3.0};
 +  double steer_noise_tight_{-1.0}, noise_tight_kappa_{0.6}, noise_tight_ahead_{3.0};
++  bool planner_open_end_{false};
++  bool planner_fallback_{false};
++  bool creep_recovery_{false};
++  double creep_speed_{1.5},creep_length_{4.0},creep_blend_{2.0},creep_delay_{0.5},creep_trigger_{0.3};
++  double planner_extend_{0.0}, planner_blend_{3.0};
++  double open_max_speed_{-1.0}, open_lat_acc_{9.0}, open_obstacle_range_{8.0}, open_visible_{5.0}, last_visible_{0.0};
 +  bool open_relax_{false};
 +  bool curve_relax_{false};
 +  double curve_threshold_{0.5}, curve_lookahead_{4.0};

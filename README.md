@@ -56,7 +56,7 @@ rm -f controller_cpp/include/mppi_tracker.hpp controller_cpp/include/clearance_g
 git apply ../patches/controller_mppi.patch
 ```
 
-## 주행 · 터미널 4개
+## 주행 · 터미널 3개
 
 각 터미널에서 먼저 환경을 불러옵니다.
 
@@ -67,20 +67,20 @@ export ROS_DOMAIN_ID=89 ROS_LOCALHOST_ONLY=1   # 다른 주행과 토픽이 섞�
 ```
 
 ```bash
-# 터미널 1 · 시뮬레이터, RViz, GT 위치
-ros2 launch stack_master base_system_launch.xml map_name:=berlin pose_source:=gt
+# 터미널 1 · 시뮬레이터, RViz, 측위(파티클 필터 + EKF, #12 `pf_localization.patch`)
+ros2 launch stack_master base_system_launch.xml map_name:=berlin
 
 # 터미널 2 · 장애물과 랩 기록 (터미널 1이 뜬 뒤)
-ros2 launch race_manager race_manager_launch.xml map_name:=berlin seed:=2026 num_obstacles:=9 plot:=true
+ros2 launch race_manager race_manager_launch.xml map_name:=berlin seed:=2026 num_obstacles:=5 plot:=true
 
-# 터미널 3 · MPPI 플래너
-python3 ~/forza_ws/mppi_planner/ros_node.py --cpp-pp --race-stack ~/forza_ws/race_stack --samples 0
-
-# 터미널 4 · C++ MPPI 컨트롤러 (앞의 노드가 뜬 뒤)
+# 터미널 3 · C++ MPPI 컨트롤러 (플래너 내장, 앞의 노드가 뜬 뒤)
 ros2 launch controller_cpp mppi_controller_launch.xml map_name:=berlin
 ```
 
-- 정지할 때는 터미널 4 → 3 → 2 → 1 순서로 Ctrl+C 합니다.
+- 정지할 때는 터미널 3 → 2 → 1 순서로 Ctrl+C 합니다.
+- 별도 플래너 노드(`mppi_planner/ros_node.py`)는 띄우지 않습니다. 경로는 컨트롤러 안의 플래너 하나만 만듭니다.
+- 측위 패치가 필요합니다: `git -C race_stack apply ../patches/pf_localization.patch` 후 빌드(`python3-scipy` 필요). 컨트롤러는 측위 결과 `/car_state/odom`을 읽습니다. GT 비교 실험만 `pose_source:=gt`와 `odom_topic:=/car_state/odom_GT`를 줍니다.
+- WSL에서는 약 33초마다 시뮬레이터가 0.8초 멈추며(WSL 시계), 그 직후 측위가 흔들릴 수 있습니다. WSL 클럭 소스를 `hyperv_clocksource_tsc_page`로 바꾸는 것을 권장합니다.
 - `/drive`를 발행하는 다른 컨트롤러를 같은 도메인에서 함께 실행하지 않습니다.
 - 랩 기록은 터미널 2를 실행한 폴더의 `race_result/`에 저장됩니다.
 
@@ -88,7 +88,6 @@ ros2 launch controller_cpp mppi_controller_launch.xml map_name:=berlin
 
 | 명령 | 기대 결과 |
 |---|---|
-| `ros2 topic info /local_waypoints --verbose` | 발행자 1개, `mppi_planner` |
 | `ros2 topic info /drive --verbose` | 발행자 1개, `mppi_controller` |
 
 RViz에서 **Add → By topic**으로 `/mppi_controller/reference`(따라가는 경로), `/mppi_controller/prediction`(예측 궤적)을 추가하면 컨트롤러 동작을 볼 수 있습니다.
@@ -97,7 +96,7 @@ RViz에서 **Add → By topic**으로 `/mppi_controller/reference`(따라가는 
 
 - 장애물이 없으면 전역 레이스라인(`/global_waypoints`)을 그대로 따라갑니다. 그래서 직선에서 좌우로 흔들리지 않습니다.
 - 라이다로 레이스라인 위 장애물이 보이면 15 m 앞까지 옆으로 비켜 가는 경로를 만듭니다(`raceline_avoider.hpp`). 이때 차체 충돌, 회전 반경, 보이지 않는 구간을 함께 검사합니다.
-- 회피 경로를 1.5초 넘게 찾지 못하면 MPPI 플래너 경로로 넘어갑니다.
+- 플래너는 컨트롤러 안의 하나뿐입니다. 회피 경로를 잠깐 못 찾으면 직전 경로를 따라 돌면서 제동합니다(`hold_on_last_plan`). 0.5초 넘게 못 찾고 차가 멈춰 있으면 레이스라인 쪽 4 m 경로를 1.5 m/s로 주어 빠져나옵니다(`creep_recovery`). 레이스라인에서 1.5 m 넘게 벗어났으면 레이스라인으로 직선 합류합니다. 예전처럼 1.5초 뒤 Base MPPI 플래너 경로로 넘어가려면 `planner_fallback:=true`를 주고 터미널을 하나 더 열어 `python3 ~/forza_ws/mppi_planner/ros_node.py --cpp-pp --race-stack ~/forza_ws/race_stack --samples 0`을 실행합니다.
 - 차폭에 맞춘 충돌 반경(0.17 m)을 씁니다. 라이다 사각지대의 장애물은 3초 동안 기억합니다.
 - 충돌 위험이 생기면 여유가 큰 쪽으로 조향하며 제동합니다. 후진 명령은 내보내지 않습니다.
 - 장애물이 멀 때는 레이스라인 근처에 머물다가 가능한 한 늦게 비켜 갑니다(`late_gain`, `late_distance`). 차가 실제로 한쪽으로 0.1 m 이상 나가기 전까지는 새 정보를 보고 반대쪽으로 바꿀 수 있습니다. 대신 좌우로 오락가락하지 않도록 약한 히스테리시스를 둡니다.
