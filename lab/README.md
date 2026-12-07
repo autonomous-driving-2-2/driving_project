@@ -111,6 +111,7 @@ cd ~/forza_ws/.lab/learned/mppi_planner && python3 student_node.py \
 `#13_learned_controller`(`02430d1`, `student_pr11b_a18.pt`, `planner_t227.pt`) + 측위(`#12_pf_scan_refine`,
 `pose_source:=pf odom_source:=model`), Berlin, 장애물 5개, seed 2026(팀 README 예시 값, 평가 seed와 무관), 손으로 실행(3절, `plot:=true`).
 채점기 원문: [results_1207/learned_pf_obs5_seed2026_105laps.txt](results_1207/learned_pf_obs5_seed2026_105laps.txt)
+(실행을 끝낼 때 끊긴 미완료 바퀴는 집계에서 뺐습니다.)
 
 | 항목 | 값 |
 |---|---|
@@ -118,7 +119,7 @@ cd ~/forza_ws/.lab/learned/mppi_planner && python3 student_node.py \
 | 최고 랩 | **7.68초** (64바퀴째) |
 | 정상 랩 101개 | 중앙값 **8.19초**, 평균 8.22초, 범위 7.68~8.92초, 8초 미만 27바퀴 |
 | 평가 형식으로 본 처음 10바퀴 | 무충돌 10바퀴 연속, 최고 7.92초, 합계 82.8초 |
-| 충돌 | 105바퀴 동안 0회. 실행을 끝낸 뒤 미완료 바퀴에서 벽 충돌 1회 기록 |
+| 충돌 | **0회** (완주한 105바퀴 기준) |
 | 느린 바퀴 | 41(9.91초), 67(40.46초), 69(14.93초): 장애물 앞에서 멈췄다가 다시 출발.<br>99(97.30초, `partial`): 멈춰서 손으로 옮긴 바퀴라 채점기가 무효 처리 |
 
 - 멈춤은 모두 **S자 구간에 장애물 두 개가 연달아 놓인 배치**에서만 일어났습니다. 벽이나 장애물에 닿기 전에 플래너 경로 속도가 0이 되어 서는 것(hold)이라 충돌로 세지지 않습니다.

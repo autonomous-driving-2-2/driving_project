@@ -2,6 +2,8 @@
 # + GT-free localization (#12_pf_scan_refine: pose_source:=pf odom_source:=model), berlin, seed 2026, 5 obstacles.
 # Run by hand (lab/README.md section 3, plot:=true). When the car stopped in front of two obstacles in a row
 # on the S-curve, it was moved by hand (RViz 2D Pose Estimate) and drove on.
+# The last line (lap not finished, cut off by Ctrl+C) is not part of the 105 laps and is left out of the
+# summary in lab/README.md.
 # race_manager scorer summary on Ctrl+C (log: lab/results/learned_pf/race_result/race_result_20261207_193950.json):
 
 --- seed 2026  ·  berlin  ·  105 laps ---
