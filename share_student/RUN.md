@@ -74,3 +74,20 @@ s≈22~24 m 헤어핀 안쪽에 장애물이 바짝 붙은 배치에서 장애�
   ```
   INIT=<start ckpt> COLLECT_EXTRA="--stop-perturb 0.003" rl_grid/rl_loop.sh NAME ITERS --w-trk 2.0 --w-marg 30.0 --marg0 0.2 --bc-coef 0.3 --w-stop 0.1
   ```
+
+### g4 (hard-seed replay + timing/friction randomisation): no clear gain
+
+- `rl_grid/rl_loop2.sh`, starting from `student_rl_g3_a12.pt`.
+  - Failed seeds from the previous collection are replayed (up to 8).
+  - Per seed: latency 25/30/35 ms, act-delay 5-20 ms, jitter 0.3-0.6, mu 0.9-1.05.
+  - Latency 50 ms broke almost every lap (23/24), so it was dropped.
+- Evaluation, 24 seeds x 10 laps = 240 laps:
+
+  | model | clean lap | failures (obstacle/wall/stuck) |
+  |---|---|---|
+  | g3_a12 | 7.97 s | 21 (11/8/2) |
+  | g4_a12 | 8.03 s | 18 (16/1/1) |
+  | g4_a15 | 7.98 s | 22 (17/4/1) |
+
+- In ROS, g4_a12 still stalled once in two runs at the seed 2026 lap-5 chicane.
+- `student_rl_g3_a12.pt` stays the recommended model. Training the controller alone has plateaued at about 20 failures per 240 laps.

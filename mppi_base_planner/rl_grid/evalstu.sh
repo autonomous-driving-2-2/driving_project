@@ -2,7 +2,7 @@
 # evalstu.sh CKPT TAG [laps]: student on 12 seeds in parallel (python sim, ROS-like timing), 5 obstacles
 cd /home/misys/forza_ws/mppi_base_planner
 CK=$1; TAG=$2; LAPS=${3:-10}; mkdir -p runs/rl/eval/$TAG
-for s in 7 42 100 2026 5 301 302 303 304 305 11 23; do
+for s in ${SEEDS:-7 42 100 2026 5 301 302 303 304 305 11 23}; do
   python3 evaluate.py --run runs/t227 --ckpt planner_t227.pt --seeds $s --laps $LAPS --obstacles 5 --gap --hold-bonus 200 \
     --cost-w raceline_lat=6 collision=20 --latency 30 10 --pp-hz 40 --pp-jitter 0.45 --act-delay 10 --ctrl teacher --ctrl-device cpu \
     --student $CK $EXTRA --map berlin --controller cpp_pp --threads 1 --out runs/rl/eval/$TAG/s$s.json > runs/rl/eval/$TAG/s$s.log 2>&1 &
