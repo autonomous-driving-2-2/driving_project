@@ -1596,14 +1596,14 @@ index 0000000..77f9f08
 +}  // namespace tracking
 diff --git a/controller_cpp/launch/mppi_controller_launch.xml b/controller_cpp/launch/mppi_controller_launch.xml
 new file mode 100644
-index 0000000..a8ea936
+index 0000000..c9c02e0
 --- /dev/null
 +++ b/controller_cpp/launch/mppi_controller_launch.xml
-@@ -0,0 +1,242 @@
+@@ -0,0 +1,250 @@
 +<launch>
 +  <arg name="max_speed" default="8.5"/>
 +  <arg name="map_name" default="berlin"/>
-+  <arg name="max_lat_acc" default="7.0"/>
++  <arg name="max_lat_acc" default="7.5"/>
 +  <arg name="steer_rate" default="3.0"/>
 +  <arg name="collision_radius" default="0.17"/>
 +  <arg name="use_raceline" default="true"/>
@@ -1618,6 +1618,8 @@ index 0000000..a8ea936
 +  <arg name="creep_blend" default="2.0"/>
 +  <arg name="creep_delay" default="0.5"/>
 +  <arg name="creep_trigger" default="0.3"/>
++  <arg name="creep_precise" default="false"/>
++  <arg name="creep_precise_speed" default="0.8"/>
 +  <arg name="raceline_speed_scale" default="1.0"/>
 +  <arg name="avoid_hard_clearance" default="0.18"/>
 +  <arg name="visibility_braking" default="7.0"/>
@@ -1710,11 +1712,13 @@ index 0000000..a8ea936
 +  <arg name="temperature" default="0.5"/>
 +  <arg name="acceleration_weight" default="0.1"/>
 +  <arg name="detour_lateral_acc" default="0.0"/>
-+  <arg name="clearance_speed_obstacle_range" default="0.0"/>
++  <arg name="clearance_speed_obstacle_range" default="1.0"/>
 +  <arg name="contingency" default="false"/>
 +  <arg name="map_bounds" default="true"/>
 +  <arg name="lateral_max" default="1.4"/>
 +  <arg name="w_merge" default="0.02"/>
++  <arg name="avoid_w_offset" default="3.0"/>
++  <arg name="avoid_w_previous" default="20.0"/>
 +  <arg name="contingency_braking" default="3.0"/>
 +  <arg name="contingency_creep" default="0.6"/>
 +  <arg name="commit_offset" default="0.10"/>
@@ -1743,6 +1747,8 @@ index 0000000..a8ea936
 +    <param name="creep_blend" value="$(var creep_blend)"/>
 +    <param name="creep_delay" value="$(var creep_delay)"/>
 +    <param name="creep_trigger" value="$(var creep_trigger)"/>
++    <param name="creep_precise" value="$(var creep_precise)"/>
++    <param name="creep_precise_speed" value="$(var creep_precise_speed)"/>
 +    <param name="raceline_speed_scale" value="$(var raceline_speed_scale)"/>
 +    <param name="raceline_window" value="15.0"/>
 +    <param name="avoid_hard_clearance" value="$(var avoid_hard_clearance)"/>
@@ -1835,6 +1841,8 @@ index 0000000..a8ea936
 +    <param name="map_bounds" value="$(var map_bounds)"/>
 +    <param name="lateral_max" value="$(var lateral_max)"/>
 +    <param name="w_merge" value="$(var w_merge)"/>
++    <param name="avoid_w_offset" value="$(var avoid_w_offset)"/>
++    <param name="avoid_w_previous" value="$(var avoid_w_previous)"/>
 +    <param name="contingency_braking" value="$(var contingency_braking)"/>
 +    <param name="contingency_creep" value="$(var contingency_creep)"/>
 +    <param name="commit_offset" value="$(var commit_offset)"/>
@@ -1856,10 +1864,10 @@ index 0f5db12..ff17a8a 100755
    <depend>nav_msgs</depend>
 diff --git a/controller_cpp/src/mppi_controller_node.cpp b/controller_cpp/src/mppi_controller_node.cpp
 new file mode 100644
-index 0000000..b9fe92c
+index 0000000..97c1b90
 --- /dev/null
 +++ b/controller_cpp/src/mppi_controller_node.cpp
-@@ -0,0 +1,872 @@
+@@ -0,0 +1,885 @@
 +#include "mppi_tracker.hpp"
 +#include "raceline_avoider.hpp"
 +#include "hybrid_astar.hpp"
@@ -1926,6 +1934,8 @@ index 0000000..b9fe92c
 +    creep_blend_=declare_parameter("creep_blend",2.0);
 +    creep_delay_=declare_parameter("creep_delay",0.5);
 +    creep_trigger_=declare_parameter("creep_trigger",0.3);
++    creep_precise_=declare_parameter("creep_precise",false);
++    creep_precise_speed_=declare_parameter("creep_precise_speed",0.8);
 +    dump_dir_=declare_parameter("dump_dir",std::string(""));
 +    log_period_ms_=declare_parameter("log_period_ms",1000);
 +    memory_seconds_=declare_parameter("obstacle_memory",3.0);
@@ -2458,7 +2468,16 @@ index 0000000..b9fe92c
 +      if (creep.size()>=3) {
 +        tracker_->set_precision(false);
 +        result=tracker_->solve(state,creep,obstacles_,false,true);
-+        creeping=result.feasible;
++        creeping=result.feasible && result.speed>0.05;
++        // Wedged against a wall (round body radius leaves no start): retry with
++        // the exact body rectangle at walking pace.
++        if (!creeping && creep_precise_) {
++          for (auto& w:creep) w.speed=std::min(w.speed,creep_precise_speed_);
++          tracker_->set_precision(true);
++          auto tight=tracker_->solve(state,creep,obstacles_,false,true);
++          tracker_->set_precision(false);
++          if (tight.feasible && tight.speed>0.05) { result=tight; creeping=true; }
++        }
 +      }
 +    }
 +    if (held_on_plan || creeping) {
@@ -2670,6 +2689,8 @@ index 0000000..b9fe92c
 +  bool planner_open_end_{false};
 +  bool planner_fallback_{false};
 +  bool creep_recovery_{false};
++  bool creep_precise_{false};
++  double creep_precise_speed_{0.8};
 +  double creep_speed_{1.5},creep_length_{4.0},creep_blend_{2.0},creep_delay_{0.5},creep_trigger_{0.3};
 +  double planner_extend_{0.0}, planner_blend_{3.0};
 +  double open_max_speed_{-1.0}, open_lat_acc_{9.0}, open_obstacle_range_{8.0}, open_visible_{5.0}, last_visible_{0.0};
