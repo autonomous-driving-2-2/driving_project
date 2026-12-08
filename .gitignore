@@ -7,13 +7,12 @@ race_stack/
 tuning/instances/
 tuning/results/
 tuning/view/*
-!tuning/view/pp_tln/
 tuning/STOP
 
-# 체크포인트는 실행용 하나만
+# 체크포인트는 실행용만 (플래너 t227, 학습 컨트롤러 pr11b_a18)
 *.pt
-!mppi_planner/checkpoint.pt
-!share_student/*.pt
+!mppi_base_planner/checkpoint.pt
+!controller/learned/models/*.pt
 
 # 캐시·로그
 __pycache__/
@@ -25,6 +24,4 @@ roslog/
 # 내부 문서·메모는 공유하지 않음 (루트 README만)
 *.md
 !/README.md
-!/tln_planner/README.md
-!/share_student/RUN.md
 tuning/specs/

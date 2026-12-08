@@ -1,9 +1,0 @@
-# Python 3.10; ROS 2 Humble and the course race_stack are installed separately.
-numpy==1.24.4
-scipy==1.15.3
-numba==0.60.0
-tensorflow==2.15.0
-torch>=2.1
-gymnasium==0.29.1
-PyYAML>=6,<7
-Pillow>=9,<12

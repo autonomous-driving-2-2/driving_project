@@ -1,0 +1,175 @@
+"""플래너: 관측 → 신경망 (경로 평균·분산) → MPPI 샘플 K 개 채점·가중평균 → 묶음 선택 → 경로 (xy, v).
+
+gym 학습·평가 (train.py, evaluate.py) 와 ROS 노드 (ros_node.py) 가 같은 Planner 를 쓴다.
+설정 파일 하나 (configs/*.yaml) 가 모델 모양·cost·샘플링을 모두 정하고, 체크포인트는 모델 가중치만 준다.
+"""
+
+from __future__ import annotations
+
+import copy
+import math
+from pathlib import Path
+
+import numpy as np
+import torch
+import yaml
+
+from gap_select import GapSelector
+from model import PolarPathPolicy
+from mppi_sampling import FEATURES, PathCost, polar_to_xy, sample_and_average
+from world import World, cost_ctx, model_inputs, stack_obs
+
+ROOT = Path(__file__).resolve().parent
+
+# 예전 실험 설정에 남아 있을 수 있는 cost 옵션: 지금 코드는 아래 값으로 고정 (다른 값이면 오류)
+FIXED_COST_PARAMS = {"dyn_power": 1.0, "kappa_mode": "robust", "accel_dist": "radial", "raceline_speed_mode": "below",
+                     "raceline_lat_ramp": 0.0, "lat_accel_gamma": 1.0, "path_param": "theta", "temporal_weight": 0.0,
+                     "speed_reward_mask": -1}
+
+
+class Planner:
+    def __init__(self, model, cost, log_lam, K: int, sigma_min=None, noise: str = "mixbs5_vshift",
+                 selector: GapSelector | None = None, device: str = "cpu", seed: int = 0):
+        self.device = torch.device(device)                 # 모델·cost 계산 장치 (관측 정규화·묶기는 CPU)
+        self.model, self.cost = model.to(self.device), cost.to(self.device)
+        self.log_lam, self.K, self.noise, self.selector = log_lam, K, noise, selector
+        self.var_min = None if sigma_min is None else torch.tensor(sigma_min, dtype=torch.float32) ** 2
+        self.gen = torch.Generator(device=self.device).manual_seed(seed)
+        self.last = None
+
+    def reset(self):
+        if self.selector is not None:
+            self.selector.reset()
+
+    @torch.no_grad()
+    def plan(self, obs: dict):
+        """관측 하나 → 라이다 기준 경로 점 (n, 2), 점마다 목표 속도 (n,)."""
+        b = stack_obs([obs])
+        dev = self.device
+        scan_in, x_in = model_inputs(self.model, b)
+        mean, var = self.model(scan_in.to(dev), x_in.to(dev))
+        if self.var_min is not None:
+            var = torch.maximum(var, self.var_min.to(dev))   # 샘플링 σ 하한 (MPPI 탐색 폭 유지)
+        ctx = {k: v.to(dev) for k, v in cost_ctx(b).items()}
+        lam = self.log_lam.exp()
+        path, samples, costs, w = sample_and_average(mean, var, self.K, ctx, self.cost, lam,
+                                                     generator=self.gen, noise=self.noise)
+        if self.selector is not None:
+            path = self.selector(samples, costs, ctx, self.cost, float(lam))
+        self.last = {"mean": mean[0].cpu(), "samples": samples[0].cpu(), "weights": w[0].cpu()}
+        path = path.cpu()
+        return polar_to_xy(path[0, :, 0], self.cost.radii.cpu()).numpy(), path[0, :, 1].numpy()
+
+
+def path_to_waypoints(xy, speeds, pose, offset):
+    """라이다 기준 경로 → 맵 기준 웨이포인트 (/local_waypoints 와 같은 값).
+    차 위치 (base_link) 를 첫 점으로 넣고, 곡률은 연속 세 점의 외접원. 반환 (N, 8): x, y, vx, share, s, kappa, psi, ax
+    (C++ PP 의 WpRow 순서, share·ax 는 0)."""
+    xy, speeds = np.asarray(xy, dtype=float), np.asarray(speeds, dtype=float)
+    if xy.ndim != 2 or xy.shape[1] != 2 or len(xy) < 2 or speeds.shape != (len(xy),):
+        raise ValueError("expected two or more XY samples with one speed each")
+    if not np.isfinite(xy).all() or not np.isfinite(speeds).all():
+        raise ValueError("non-finite planned path")
+    local = np.vstack(([0., 0.], xy + [offset, 0.]))
+    speed = np.r_[speeds[0], speeds]
+    keep = np.r_[True, np.linalg.norm(np.diff(local, axis=0), axis=1) > 1e-6]
+    local, speed = local[keep], speed[keep]
+    if len(local) < 3:
+        raise ValueError("insufficient distinct samples for curvature")
+    x, y, yaw = pose
+    co, si = math.cos(yaw), math.sin(yaw)
+    points = local @ np.array([[co, si], [-si, co]]) + [x, y]
+    segments = np.diff(points, axis=0)
+    length = np.linalg.norm(segments, axis=1)
+    distance = np.r_[0., np.cumsum(length)]
+    before, after = segments[:-1], segments[1:]
+    chord = np.linalg.norm(before + after, axis=1)
+    if np.any(chord < 1e-6) or np.any(length < 1e-6):
+        raise ValueError("degenerate planned path")
+    cross = before[:, 0] * after[:, 1] - before[:, 1] * after[:, 0]
+    middle = 2 * cross / (length[:-1] * length[1:] * chord)
+    curvature = np.r_[middle[0], middle, middle[-1]]
+    headings = np.unwrap(np.arctan2(segments[:, 1], segments[:, 0]))
+    heading = np.r_[headings[0], (headings[:-1] + headings[1:]) / 2, headings[-1]]
+    psi = np.arctan2(np.sin(heading), np.cos(heading))
+    n = len(points)
+    return np.column_stack([points[:, 0], points[:, 1], np.maximum(0., speed), np.zeros(n), distance,
+                            curvature, psi, np.zeros(n)])
+
+
+# ---------------------------------------------------------------------------------- 설정·불러오기
+def _merge(a: dict, b: dict) -> dict:
+    out = copy.deepcopy(a)
+    for k, v in (b or {}).items():
+        out[k] = _merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
+
+
+def load_cfg(paths) -> dict:
+    """yaml 여러 개를 차례로 덮어 합침 (상대 경로는 이 폴더 기준도 찾음)."""
+    cfg: dict = {}
+    for p in [paths] if isinstance(paths, (str, Path)) else paths:
+        p = Path(p)
+        if not p.is_absolute() and not p.exists():
+            p = ROOT / p
+        cfg = _merge(cfg, yaml.safe_load(open(p)))
+    return cfg
+
+
+def set_key(cfg: dict, kv: str) -> None:
+    """'a.b.c=값' 덮어쓰기 (값은 yaml)."""
+    k, v = kv.split("=", 1)
+    *head, last = k.split(".")
+    d = cfg
+    for h in head:
+        d = d.setdefault(h, {})
+    d[last] = yaml.safe_load(v)
+
+
+def ring_radii(pc: dict) -> torch.Tensor:
+    """링 반지름 r_i = r0 · ratio^i (i = 0..n-1)."""
+    return pc["r0"] * pc["ratio"] ** torch.arange(pc["n_rings"], dtype=torch.float32)
+
+
+def make_world(cfg: dict, map_name: str | None = None) -> World:
+    pc, tr = cfg["planner"], cfg.get("track", {})
+    return World(map_name or tr.get("map_name") or cfg.get("maps", ["hyhall12"])[0], k_raceline=pc["k_raceline"],
+                 rl_spacing=pc["rl_spacing"], rl_start=pc["rl_start"], race_stack=tr.get("race_stack"))
+
+
+def build(cfg: dict, map_name: str | None = None):
+    """설정 → (world, model, cost, log_lam). 모델은 새로 만든 가중치."""
+    pc, cc = cfg["planner"], cfg["cost"]
+    world = make_world(cfg, map_name)
+    radii = ring_radii(pc)
+    if pc.get("use_acc") or pc.get("use_vel"):
+        raise ValueError("planner.use_acc / use_vel: 지금 모델은 속도·가속도 입력을 쓰지 않음")
+    model = PolarPathPolicy(n_rings=len(radii), k_raceline=pc["k_raceline"], theta_max=pc["theta_max"],
+                            v_max=pc["v_max"])
+    params = dict(cc.get("params", {}))
+    for k, v in FIXED_COST_PARAMS.items():
+        if k in params and params.pop(k) != v:
+            raise ValueError(f"cost.params.{k}: 지금 코드는 {v} 만 지원")
+    cost = PathCost(radii, world.beam_angles, features=cc.get("features") or FEATURES, scales=cc.get("scales"),
+                    weights=cc.get("weights"), **params)
+    return world, model, cost, torch.tensor(math.log(cc["lam"]))
+
+
+def make_planner(cfg: dict, model, cost, log_lam, world: World, device: str = "cpu", seed: int = 0) -> Planner:
+    pc = cfg["planner"]
+    gap = pc.get("gap")
+    sel = GapSelector(cost.radii, world.beam_angles, gap.get("jump", 0.3), gap.get("hold_bonus", 200.0)) if gap else None
+    return Planner(model, cost, log_lam, pc["K_eval"], sigma_min=pc.get("sigma_min"), noise=pc["noise"],
+                   selector=sel, device=device, seed=seed)
+
+
+def load_planner(config, checkpoint, map_name: str | None = None, overrides=(), device: str = "cpu"):
+    """설정 (yaml 경로 또는 목록) + 체크포인트 → (world, planner, cfg). overrides: 'a.b=값' 목록."""
+    cfg = load_cfg(config)
+    for kv in overrides:
+        set_key(cfg, kv)
+    world, model, cost, log_lam = build(cfg, map_name)
+    sd = torch.load(checkpoint, map_location="cpu")
+    model.load_state_dict(sd["model"])
+    model.eval()
+    return world, make_planner(cfg, model, cost, log_lam, world, device), cfg

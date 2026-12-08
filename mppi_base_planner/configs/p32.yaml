@@ -1,7 +1,0 @@
-# p32 설정 (2026-10-24 최고: 40랩 0.825 @ 12.83 s). base.yaml 위에 겹쳐 씀.
-planner:
-  noise: smooth              # 링 방향 누적합 노이즈 (매끄러운 샘플)
-train:
-  loss: distill              # MPPI 증류
-  distill_lam: 10.0
-  explore_sigma: [0.35, 0.7]

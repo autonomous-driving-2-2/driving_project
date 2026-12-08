@@ -1,4 +1,0 @@
-# p58 (2026-10-24 최고: 40랩 0.80 @ 10.52 s, 기본 PP). base + p32 + p41 + p44 위에 겹쳐 씀.
-cost:
-  params:
-    raceline_lat_ramp: 0.0

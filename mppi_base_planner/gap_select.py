@@ -1,28 +1,22 @@
-"""MPPI 그룹 선택 (주행 MPPI, 그리고 train.teacher_gap이면 학습 교사).
+"""묶음 선택 MPPI (gap select): 주행 MPPI, 그리고 학습 교사 (train.teacher_gap).
 
 문제: 장애물 왼쪽으로 가는 샘플과 오른쪽으로 가는 샘플을 한꺼번에 가중평균하면 평균 경로가 장애물 쪽으로 간다.
 방법:
-  1. 라이다 90빔을 덩어리로 묶는다. 이웃 빔 거리 차가 jump(0.3 m) 넘게 튀거나, 빔이 경로 끝(마지막 링
-     반지름 4.24 m)보다 멀면 끊는다. 벽 덩어리도 장애물 덩어리와 똑같이 취급.
-  2. 샘플 경로마다, 각 덩어리의 모든 점에 대해 "그 점 거리 r_j에서의 경로 각도 θ(r_j)"가 점 각도 α_j보다
-     크면 왼쪽(+1), 작으면 오른쪽(-1). 덩어리의 모든 점에서 같은 쪽이면 그 값, 섞이면 0(관통 → bubble이 처리).
-     덩어리별 값을 이어 붙인 것이 그 경로의 그룹 (예: 장애물1 왼쪽, 장애물2 오른쪽, 왼쪽 벽 오른쪽 ...).
-  3. 그룹마다 그 그룹 샘플만으로 softmax(-cost/λ) 가중평균 경로를 만든다.
-  4. 그룹 평균 경로들을 같은 PathCost(bubble 포함)로 다시 평가하고, 직전에 고른 경로가 속하는 그룹에는
-     hold_bonus만큼 cost를 깎아 준다 (주행 때만). cost가 가장 낮은 그룹 평균 경로로 확정.
+  1. 라이다 90 빔을 덩어리로 묶는다. 이웃 빔 거리 차가 jump (0.3 m) 넘게 튀거나, 빔이 경로 끝 (마지막 링
+     반지름 4.24 m) 보다 멀면 끊는다. 벽 덩어리도 장애물 덩어리와 똑같이 취급.
+  2. 샘플 경로마다, 각 덩어리의 모든 점에 대해 "그 점 거리 r_j 에서의 경로 각도 θ(r_j)" 가 점 각도 α_j 보다
+     크면 왼쪽 (+1), 작으면 오른쪽 (−1). 덩어리의 모든 점에서 같은 쪽이면 그 값, 섞이면 0 (관통 → 버블이 처리).
+     덩어리별 값을 이어 붙인 것이 그 경로의 묶음 (예: 장애물1 왼쪽, 장애물2 오른쪽, 왼쪽 벽 오른쪽 ...).
+  3. 묶음마다 그 묶음 샘플만으로 softmax(−cost/λ) 가중평균 경로를 만든다.
+  4. 묶음 평균 경로들을 같은 PathCost (버블 포함) 로 다시 평가하고 (평균 경로는 샘플이 아니라 cost 를 모름),
+     직전에 고른 경로와 같은 묶음에는 hold_bonus 만큼 cost 를 깎아 준다 (주행 때만). cost 가 가장 낮은 묶음으로 확정.
 
-구현: 상태 B개를 한꺼번에 텐서 연산으로 (파이썬 반복 없음, 입력과 같은 장치 = GPU면 GPU에서).
-  덩어리 번호 = 끊는 지점 누적합, 그룹 = 부호 행을 사전식 정렬(안정 정렬 반복)해 같은 행끼리 번호,
-  그룹 가중평균 = scatter, 그룹 재평가 = cost_fn 한 번 (빈 그룹 칸은 cost +inf).
-  그룹 순서는 torch.unique와 같은 사전식.
-
-좌표: 모두 라이다 기준 극좌표 (θ = 0 정면, + 왼쪽). θ(r)는 링 사이 선형 보간 (r < r_0 이면 θ_0).
-그룹 평균 경로는 그룹 정의를 그대로 지킨다 (θ(r_j)가 θ에 선형이라 같은 쪽 값들의 평균은 같은 쪽).
+구현: 상태 B 개를 한꺼번에 텐서 연산으로. 덩어리 번호 = 끊는 지점 누적합, 묶음 = 부호 행을 사전식 정렬해 같은 행끼리
+번호 (torch.unique(dim=0) 와 같은 순서), 묶음 가중평균 = scatter, 재평가 = cost_fn 한 번 (빈 칸은 cost +inf).
+좌표: 라이다 기준 극좌표 (θ = 0 정면, + 왼쪽). θ(r) 는 링 사이 선형 보간 (r < r_0 이면 θ_0).
 """
 
 from __future__ import annotations
-
-import math
 
 import torch
 import torch.nn.functional as F
@@ -90,139 +84,66 @@ def group_ids(sig: torch.Tensor):
 
 @torch.no_grad()
 def group_means(samples: torch.Tensor, costs: torch.Tensor, scans: torch.Tensor, radii: torch.Tensor,
-                beam_angles: torch.Tensor, lam: float, jump: float = 0.3, theta: torch.Tensor | None = None,
-                var_from: torch.Tensor | None = None):
-    """samples (B, K, n, 2), costs (B, K) → 그룹별 softmax(-cost/λ) 가중평균·가중분산 (B, G, n, 2) 등.
-
-    theta (B, K, n): 그룹 판정용 링 각도 (없으면 samples[..., 0]). 곡률 출력이면 변환한 각도를 넘기고,
-    가중평균은 samples 공간(곡률)에서 한다.
-    """
+                beam_angles: torch.Tensor, lam: float, jump: float = 0.3):
+    """samples (B, K, n, 2), costs (B, K) → 묶음별 softmax(−cost/λ) 가중평균·가중분산 (B, G, n, 2) 등."""
     B, K, n, _ = samples.shape
     lab, ncl = cluster_labels(scans, float(radii[-1]), jump)
-    sig = signatures(samples[..., 0] if theta is None else theta, radii, scans, beam_angles, lab, ncl)
+    sig = signatures(samples[..., 0], radii, scans, beam_angles, lab, ncl)
     inv, G, rep = group_ids(sig)
     Gm = rep.shape[1]
     logits = -costs / lam
     gmax = logits.new_full((B, Gm), -torch.inf).scatter_reduce(1, inv, logits, "amax", include_self=True)
     e = torch.exp(logits - gmax.gather(1, inv))
-    w = e / logits.new_zeros(B, Gm).scatter_add(1, inv, e).gather(1, inv)         # 그룹 안 softmax
+    w = e / logits.new_zeros(B, Gm).scatter_add(1, inv, e).gather(1, inv)         # 묶음 안 softmax
     idx = inv[..., None, None].expand(B, K, n, 2)
     means = samples.new_zeros(B, Gm, n, 2).scatter_add(1, idx, w[..., None, None] * samples)
-    if var_from is None:
-        d = samples - means.gather(1, idx)
-    else:   # 분산만 다른 샘플(예: 스무딩 전 원래 샘플)로: 같은 그룹·가중치
-        mv = var_from.new_zeros(B, Gm, n, 2).scatter_add(1, idx, w[..., None, None] * var_from)
-        d = var_from - mv.gather(1, idx)
+    d = samples - means.gather(1, idx)
     var = samples.new_zeros(B, Gm, n, 2).scatter_add(1, idx, w[..., None, None] * d ** 2)
     size = costs.new_zeros(B, Gm).scatter_add(1, inv, torch.ones_like(costs))
-    valid = torch.arange(Gm, device=samples.device)[None] < G[:, None]           # (B, G) 실제 있는 그룹 칸
-    means = torch.where(valid[..., None, None], means, means[:, :1])             # 빈 칸은 첫 그룹으로 채움 (cost 계산용)
+    valid = torch.arange(Gm, device=samples.device)[None] < G[:, None]           # (B, G) 실제 있는 묶음 칸
+    means = torch.where(valid[..., None, None], means, means[:, :1])             # 빈 칸은 첫 묶음으로 채움 (cost 계산용)
     return {"lab": lab, "n_clusters": ncl, "sig": sig, "inv": inv, "G": G, "rep": rep, "means": means,
             "var": var, "size": size, "valid": valid}
 
 
-def _group_costs(gm: dict, ctx: dict, cost_fn) -> torch.Tensor:
-    gcost = cost_fn(gm["means"], ctx).clone()                                    # (B, G)
-    return torch.where(gm["valid"], gcost, torch.full_like(gcost, torch.inf))
-
-
 class GapSelector:
-    """MPPI 샘플 → 그룹별 가중평균 → 가장 좋은 그룹 경로. 직전 선택 그룹 유지 가산점."""
+    """MPPI 샘플 → 묶음별 가중평균 → 가장 좋은 묶음 경로. 직전 경로와 같은 묶음 (모든 덩어리에서 같은 쪽) 에 가산점."""
 
-    def __init__(self, radii: torch.Tensor, beam_angles, jump: float = 0.3, hold_bonus: float = 1.0):
+    def __init__(self, radii: torch.Tensor, beam_angles, jump: float = 0.3, hold_bonus: float = 200.0):
         self.radii = radii.detach().clone().cpu()
         self.beam_angles = torch.as_tensor(beam_angles, dtype=torch.float32).cpu()
         self.jump, self.hold_bonus = jump, hold_bonus
-        self.prev_theta = None
-        # 직전 선택 유지 방식 (새 장애물이 나와도 유지 가산점이 끊기지 않게)
-        #   exact  : 직전 경로 부호가 모든 덩어리에서 같은 그룹만 가산점 (기존)
-        #   partial: 직전 경로가 한쪽으로 지나간(±1) 덩어리만 비교. 관통(0)이던 덩어리(대개 새 장애물)는 무시,
-        #            일치하는 그룹 모두 가산점 → 새 장애물 좌/우는 cost 로 결정
-        #   frac   : 그룹마다 가산점 × (직전 ±1 덩어리 중 같은 쪽 비율)
-        # hold_world: 직전 경로를 월드 좌표로 기억했다가 지금 차 위치 기준으로 옮겨 비교 (False = 지난 스텝 차 기준 각도 그대로)
-        # 장애물·덩어리는 저장하지 않음. 기억하는 건 직전에 고른 경로뿐.
-        self.hold_mode, self.hold_world = "exact", False
-        # soft (2026-12-01): 그룹마다 가산점 × exp(−D/τ), D = 링 평균 (r·Δθ)² [m²] (그룹 평균 경로 vs 직전 경로 횡거리²)
-        #   → 부호 일치 여부 대신 경로가 얼마나 비슷한지로 연속 가산점 (새 장애물이 생겨도 끊기지 않음)
-        self.hold_tau = 0.1
-        self.cur_pose = None        # 이번 스텝 라이다 pose (x, y, yaw), 호출 전에 planner 가 넣음 (hold_world 용)
-        self.prev_world = None      # 직전 경로 월드 좌표 (n, 2)
+        self.prev_theta = None      # 직전에 고른 경로의 링 각도 (장애물·덩어리는 저장하지 않음)
         self.last = {}
-        self.n_switch = 0    # 진단: 직전 그룹이 후보에 있었는데 다른 그룹을 고른 횟수
-        self.n_multi = 0     # 진단: 직전 그룹이 후보에 있던(비교가 일어난) 프레임 수
+        self.n_switch = 0           # 진단: 직전 묶음이 후보에 있었는데 다른 묶음을 고른 횟수
+        self.n_multi = 0            # 진단: 직전 묶음이 후보에 있던 (비교가 일어난) 횟수
 
     def reset(self):
         self.prev_theta = None
-        self.prev_world = None
-
-    def _prev_theta_now(self):
-        """직전 경로의 링 각도. hold_world 면 지금 차 기준으로 옮긴 것 (직전 경로가 못 덮는 링은 가장 가까운 덮인 링 값)."""
-        if not (self.hold_world and self.prev_world is not None and self.cur_pose is not None):
-            return self.prev_theta
-        from mppi_sampling import prev_path_theta
-        th, m = prev_path_theta(self.prev_world, self.cur_pose, self.radii)
-        if m.sum() == 0:
-            return self.prev_theta
-        idx = torch.arange(len(th))
-        valid = idx[m > 0]
-        near = valid[(idx[:, None] - valid[None]).abs().argmin(1)]
-        return th[near]
 
     @torch.no_grad()
     def __call__(self, samples: torch.Tensor, costs: torch.Tensor, ctx: dict, cost_fn, lam: float):
         """samples (1, K, n, 2), costs (1, K) → path (1, n, 2).
-        차 1대라 그룹 계산은 CPU가 빠름 (GPU는 작은 연산마다 대기) → 그룹은 CPU, 그룹 경로 재평가만 cost_fn 장치."""
+        차 1 대라 묶기는 CPU 가 빠름 (GPU 는 작은 연산마다 대기) → 묶기는 CPU, 묶음 경로 재평가만 cost_fn 장치."""
         dev = samples.device
         radii, ba = self.radii, self.beam_angles
         scans = ctx["scan"][:1].cpu()
-        to_theta = getattr(cost_fn, "to_theta", lambda x: x)
-        smp = samples[:1]
-        th = to_theta(smp)[..., 0].cpu() if getattr(cost_fn, "path_param", "theta") == "kappa" else None
-        gm = group_means(smp.cpu(), costs[:1].cpu(), scans, radii, ba, lam, self.jump, theta=th)
+        gm = group_means(samples[:1].cpu(), costs[:1].cpu(), scans, radii, ba, lam, self.jump)
         G = int(gm["G"][0])
         gcost = cost_fn(gm["means"].to(dev), ctx)[0, :G].cpu().clone()          # (G,)
         hold = -1
-        prev = self._prev_theta_now()
-        if prev is not None and G > 1:
-            psig = signatures(prev[None, None], radii, scans, ba, gm["lab"], gm["n_clusters"])[0, 0]
-            rep = gm["rep"][0, :G]
-            if self.hold_mode == "soft":
-                gth = gm["means"][0, :G, :, 0]
-                if "to_theta" in dir(cost_fn) and getattr(cost_fn, "path_param", "theta") == "kappa":
-                    gth = cost_fn.to_theta(gm["means"][0, :G].to(dev))[..., 0].cpu()
-                D = ((radii * (gth - prev[None])) ** 2).mean(-1)                         # (G,) [m²]
-                sim = torch.exp(-D / self.hold_tau)
-                gcost -= self.hold_bonus * sim
-                hold = int(sim.argmax())
-            elif self.hold_mode == "exact":
-                match = (rep == psig).all(1).nonzero()
-                if match.numel():
-                    hold = int(match[0])
-                    gcost[hold] -= self.hold_bonus
-            else:
-                nz = psig != 0
-                if nz.any():
-                    agree = ((rep == psig) & nz).sum(1).float() / nz.sum().float()       # (G,)
-                    if self.hold_mode == "partial":
-                        ok = agree >= 1.0
-                        gcost[ok] -= self.hold_bonus
-                    else:   # frac
-                        gcost -= self.hold_bonus * agree
-                        ok = agree >= 1.0
-                    if ok.any():
-                        hold = int(ok.nonzero()[0])
+        if self.prev_theta is not None and G > 1:
+            psig = signatures(self.prev_theta[None, None], radii, scans, ba, gm["lab"], gm["n_clusters"])[0, 0]
+            match = (gm["rep"][0, :G] == psig).all(1).nonzero()
+            if match.numel():
+                hold = int(match[0])
+                gcost[hold] -= self.hold_bonus
         best = int(gcost.argmin())
         if hold >= 0:
             self.n_multi += 1
             self.n_switch += int(best != hold)
         means = gm["means"][0, :G]
-        self.prev_theta = to_theta(means[best][None].to(dev))[0, :, 0].cpu().clone()
-        if self.hold_world and self.cur_pose is not None:
-            from mppi_sampling import polar_to_xy
-            xy = polar_to_xy(self.prev_theta, radii)
-            x0, y0, yaw = (float(q) for q in self.cur_pose)
-            c, s_ = math.cos(yaw), math.sin(yaw)
-            self.prev_world = torch.stack([x0 + c * xy[:, 0] - s_ * xy[:, 1], y0 + s_ * xy[:, 0] + c * xy[:, 1]], -1)
+        self.prev_theta = means[best, :, 0].clone()
         self.last = {"n_groups": G, "n_clusters": int(gm["n_clusters"][0]), "group_cost": gcost, "best": best,
                      "hold": hold, "group_size": gm["size"][0, :G].long(), "group_means": means}
         return means[best][None].to(dev)
@@ -230,15 +151,13 @@ class GapSelector:
 
 @torch.no_grad()
 def batch_group_targets(samples: torch.Tensor, costs: torch.Tensor, ctx: dict, cost_fn, lam: float,
-                        radii: torch.Tensor, beam_angles, jump: float = 0.3, var_from: torch.Tensor | None = None):
-    """학습 교사용 (배치): 상태마다 GapSelector와 같은 그룹 선택 (직전 그룹 가산점 없음, 상태끼리 독립).
-
-    samples (B, K, n, 2), costs (B, K) → 고른 그룹의 가중평균 (B, n, 2), 가중분산 (B, n, 2).
-    """
+                        radii: torch.Tensor, beam_angles, jump: float = 0.3):
+    """학습 교사용 (배치): 상태마다 GapSelector 와 같은 묶음 선택 (직전 가산점 없음, 상태끼리 독립).
+    samples (B, K, n, 2), costs (B, K) → 고른 묶음의 가중평균 (B, n, 2), 가중분산 (B, n, 2)."""
     dev = samples.device
     ba = torch.as_tensor(beam_angles, dtype=torch.float32).to(dev)
-    th = cost_fn.to_theta(samples)[..., 0] if getattr(cost_fn, "path_param", "theta") == "kappa" else None
-    gm = group_means(samples, costs, ctx["scan"], radii.to(dev), ba, lam, jump, theta=th, var_from=var_from)
-    best = _group_costs(gm, ctx, cost_fn).argmin(1)                              # (B,)
+    gm = group_means(samples, costs, ctx["scan"], radii.to(dev), ba, lam, jump)
+    gcost = cost_fn(gm["means"], ctx).clone()
+    best = torch.where(gm["valid"], gcost, torch.full_like(gcost, torch.inf)).argmin(1)   # (B,)
     pick = best[:, None, None, None].expand(-1, 1, *gm["means"].shape[2:])
     return gm["means"].gather(1, pick)[:, 0], gm["var"].gather(1, pick)[:, 0]

@@ -8,10 +8,21 @@ F1TENTH MPPI 기반 로컬 플래너 작업 공간입니다.
 
 ```
 forza_ws/
-├── race_stack/          # 시뮬레이터·제어 스택 (별도 저장소, 이 저장소에는 없음)
-├── mppi_planner/        # 실행용 MPPI 플래너 (checkpoint.pt 포함)
-├── mppi_base_planner/   # 플래너 학습·평가 코드 (step_mppi/: 시뮬레이터·트랙·장애물 배치 모듈)
-└── tln_planner/         # MPPI 예측 필터·TLN 예외상황 대응 (양진우)
+├── race_stack/              # 시뮬레이터·제어 스택 (별도 저장소, 이 저장소에는 없음)
+├── mppi_base_planner/       # MPPI 플래너: 학습·gym 평가·ROS 노드 (checkpoint.pt 포함)
+│   ├── model.py             #   신경망 (라이다 + 최근 명령 + 레이스라인 → 링별 θ, v 평균·분산)
+│   ├── mppi_sampling.py     #   경로 cost (PathCost), 샘플링 노이즈, 가중평균
+│   ├── gap_select.py        #   장애물 좌/우 묶음 선택
+│   ├── planner.py           #   위를 묶은 Planner, 설정·체크포인트 불러오기, 경로 → 웨이포인트
+│   ├── world.py, track.py   #   센서 값 → 관측, 레이스라인
+│   ├── ros_node.py          #   ROS 노드 (/local_waypoints 발행)
+│   ├── closed_loop.py       #   gym 폐루프 (평가·학습 풀 갱신, ROS 타이밍 흉내)
+│   ├── evaluate.py, train.py
+│   ├── sim/                 #   gym 연결, 장애물 배치 (race_manager 코드), 설정 sim.yaml
+│   └── configs/             #   drive.yaml (주행 설정), train_t227.yaml (학습 설정)
+└── controller/
+    ├── cpp_pp/              # race_stack C++ PP 패치 + gym 포트 (pp_port.py)
+    └── learned/             # 학습 컨트롤러: 제어 MPPI teacher → DAgger student → PPO
 ```
 
 ```bash
@@ -20,111 +31,99 @@ cd forza_ws
 git clone https://github.com/jimin1203/misys-forza-2026.git race_stack
 ```
 
-- 코드에 `/home/misys/forza_ws` 경로가 들어 있습니다. 위치가 다르면 `mppi_planner/config.yaml`의 `race_stack` 경로를 수정하세요.
+- 코드에 `/home/misys/forza_ws` 경로가 들어 있습니다. 위치가 다르면 `mppi_base_planner/sim/sim.yaml`의 `race_stack` 경로를 고치거나 `ros_node.py --race-stack`으로 넘기세요.
 - 학습 결과(`runs/`)는 올리지 않습니다.
 
-## Base MPPI + 기본 Python PP 실행
+## 플래너 동작
 
-먼저 각 터미널에서 환경을 불러옵니다.
+20 Hz마다 라이다 1080빔(앞쪽 720빔을 90빔으로 min-pool), 최근 명령 3개, 차 앞 레이스라인 16점을 신경망에 넣어
+링 10개(반지름 0.4 m ~ 4.24 m) 위 경로 점의 각도·속도 분포를 얻고, 그 분포에서 128개 경로를 뽑아 cost로 채점합니다.
+샘플을 장애물 좌/우 묶음으로 나눠 묶음별 가중평균 중 cost가 가장 낮은 경로를 고르고(직전 묶음 유지 보너스 200),
+`/local_waypoints`로 보냅니다. 주행 설정은 `mppi_base_planner/configs/drive.yaml` 하나에 있습니다.
 
-```bash
-source /opt/ros/humble/setup.bash
-source /home/misys/forza_ws/race_stack/install/setup.bash
-```
-
-그다음 터미널 세 개에서 각각 실행합니다.
+## gym 평가·학습
 
 ```bash
-# 터미널 1: 시뮬레이터 + 위치추정 (forza RViz가 같이 뜸)
-ros2 launch stack_master base_system_launch.xml map_name:=hyhall12 pose_source:=gt
-
-# 터미널 2: 장애물 + 랩 기록
-ros2 launch race_manager race_manager_launch.xml map_name:=hyhall12 seed:=2026 num_obstacles:=9 plot:=true
-
-# 터미널 3: planner
-cd /home/misys/forza_ws/mppi_planner
-python3 ros_node.py
+cd ~/forza_ws/mppi_base_planner
+# 주행 설정 그대로 평가 (ROS 타이밍 흉내: 경로 지연 15±5 ms, 명령 지연 15 ms)
+python3 evaluate.py --map berlin --obstacles 5 --seeds 2026 7 --laps 5 --latency 15 5 --act-delay 15 --pp-jitter 0.45 --start-back 0.5
+# 설정 바꿔 보기
+python3 evaluate.py --set cost.weights.collision=30 planner.K_eval=256
+# 플래너 학습 (GPU 권장)
+python3 train.py --config configs/train_t227.yaml --run my_run
 ```
 
+## Base MPPI + C++ PP 실행
 
-## TLN 예외상황 대응
-
-`tln_planner/`에서 MPPI 명령의 충돌 위험을 확인하고 TLN 등 대안 명령을 선택합니다. 실행 방법과 평가 범위는 [tln_planner/README.md](tln_planner/README.md)에 정리했습니다. 기존 MPPI/TLN 가중치는 유지하며, 이 노드를 사용할 때는 다른 `/drive` 발행 제어기를 함께 실행하지 않습니다.
-
-## Base MPPI + 튜닝한 C++ PP 실행
-
-이 모드에서는 Base MPPI가 `/local_waypoints`에 경로와 목표 속도를 보내고, C++ PP가 전방 곡률을 반영해 속도와 조향각을 계산한 뒤 `/drive`를 발행합니다.
+Base MPPI가 `/local_waypoints`에 경로와 점별 목표 속도를 보내고, C++ PP가 전방 곡률을 반영해 속도와 조향각을 계산한 뒤 `/drive`를 발행합니다.
 
 ### 최초 한 번 · PP 패치 적용과 빌드
 
-시뮬레이터를 실행할 컨테이너 안에서 진행합니다. 아래 예시는 팀 저장소가 `~/forza_ws`에 있고 기존 ROS 2 스택이 빌드된 환경을 기준으로 합니다. 팀 저장소를 다른 위치에 받았다면 경로를 그에 맞게 바꾸세요.
-
 ```bash
-cd ~/forza_ws
-git switch '#7_connect_cpp_pp'
-cd race_stack
-git apply --check ../patches/cpp_pp.patch && git apply ../patches/cpp_pp.patch
+cd ~/forza_ws/race_stack
+git apply --check ../controller/cpp_pp/cpp_pp.patch && git apply ../controller/cpp_pp/cpp_pp.patch
+source /opt/ros/humble/setup.bash && source install/setup.bash
+colcon build --packages-select controller_cpp stack_master --symlink-install
 ```
 
-패치 기준은 `race_stack` 커밋 `bfba899`입니다. 이미 적용했는지는 `git apply --reverse --check ../patches/cpp_pp.patch`로 확인할 수 있습니다. 이 명령이 성공하면 빌드로 넘어갑니다. 패치에는 PP 소스, NUC2 파라미터, `hyhall12` 맵 속도 배율(`global_limit: 1.0`)이 포함됩니다. 같은 맵을 사용하는 다른 실행 모드에도 이 배율이 적용됩니다.
+패치 기준은 `race_stack` 커밋 `bfba899`입니다. 이미 적용했는지는 `git apply --reverse --check ../controller/cpp_pp/cpp_pp.patch`로 확인합니다.
+패치에는 PP 소스, NUC2 파라미터, `hyhall12` 맵 속도 배율(`global_limit: 1.0`)이 포함됩니다.
+gym 평가에 쓰는 C++ PP 값(`drive.yaml`의 `cpp_pp`: 횡가속 30, 감속 9.51, m_l1 0.33)은 패치의 기본값(4.8 / 2.2 / 0.35)과 다릅니다.
+
+### 주행 · 터미널 5개
+
+각 터미널에서 먼저 환경을 불러옵니다.
 
 ```bash
 source /opt/ros/humble/setup.bash
 source ~/forza_ws/race_stack/install/setup.bash
-cd ~/forza_ws/race_stack
-colcon build --packages-select controller_cpp stack_master --symlink-install
 ```
 
-### 주행 · 터미널 5개
-
-기존 주행을 종료한 뒤 각 터미널에서 위의 두 `source` 명령을 실행합니다. 터미널 1과 2는 기존 MPPI 실행과 같고, 터미널 3부터 상태 머신, MPPI, C++ PP를 각각 시작합니다.
-
 ```bash
-# 터미널 1 · 시뮬레이터와 GT 위치추정
-ros2 launch stack_master base_system_launch.xml map_name:=hyhall12 pose_source:=gt
+# 터미널 1 · 시뮬레이터와 위치추정 (측위 쓰려면 pose_source:=pf)
+ros2 launch stack_master base_system_launch.xml map_name:=berlin pose_source:=gt
 
-# 터미널 2 · 장애물과 랩 기록 (기존 경로와 무장애물 비교 시 num_obstacles:=0)
-ros2 launch race_manager race_manager_launch.xml map_name:=hyhall12 seed:=2026 num_obstacles:=9 plot:=true
+# 터미널 2 · 장애물과 랩 기록
+ros2 launch race_manager race_manager_launch.xml map_name:=berlin seed:=2026 num_obstacles:=5 plot:=true
 
 # 터미널 3 · C++ PP에 상태와 파라미터 제공. 상태 머신 자체 경로는 별도 토픽으로 보냄
 ros2 run state_machine state_machine --ros-args -r __node:=state_machine \
   --params-file "$(ros2 pkg prefix --share stack_master)/config/state_machine_params.yaml" \
   -p mode:=timetrials -r /local_waypoints:=/state_machine/local_waypoints
 
-# 터미널 4 · Base MPPI 경로와 점별 목표 속도 발행
-cd ~/forza_ws/mppi_planner
-python3 ros_node.py --cpp-pp --race-stack ../race_stack --samples 0
+# 터미널 4 · MPPI 플래너 (configs/drive.yaml + checkpoint.pt)
+cd ~/forza_ws/mppi_base_planner
+python3 ros_node.py --map berlin --samples 0
 
 # 터미널 5 · C++ PP로 경로 추종
 ros2 launch controller_cpp controller_launch.xml mode:=PP racecar_version:=NUC2 LU_table:=SIM_linear
 ```
 
-### 연결 확인
-
-환경을 불러온 터미널에서 발행자(`PUBLISHER`)와 컨트롤러 모드를 확인합니다.
-
-| 명령 | 기대 결과 |
+| 확인 명령 | 기대 결과 |
 |---|---|
 | `ros2 topic info /local_waypoints --verbose` | 발행자 1개, 노드 이름 `mppi_planner` |
 | `ros2 topic info /drive --verbose` | 발행자 1개, 노드 이름 `controller` |
-| `ros2 param get /controller mode` | `PP` |
 
-RViz에서 **Add → By topic → /mppi_planner/markers → MarkerArray**를 선택하면 `plan`에 MPPI의 최종 경로가 표시됩니다.
+RViz에서 **Add → By topic → /mppi_planner/markers → MarkerArray**를 고르면 최종 경로(`plan`), 샘플, 묶음 후보가 보입니다.
 
-현재까지 찾은 최적의 조합:
+## 학습 컨트롤러 (student)
 
-- 모델: `mppi_base_planner/runs/t148/ckpt_006500.pt` (config: `config_t148.yaml`)
-- map: berlin
-- num_obstacles: 5
-- gap: true
-- hold_bonus: 200
-- m_l1: 0.40
-- max_lat_acc: 16
-- lat_err_coeff: 0.0
-- brake_decel: 3
+C++ PP 대신 학습된 컨트롤러가 플래너 경로를 따라가며 `/drive`를 냅니다 (`controller/learned/models/student_pr11b_a18.pt`).
+입력은 라이다, IMU(yaw rate, 가속도), 최근 명령, 플래너 경로 11점이고, 속도 GT는 쓰지 않습니다.
 
-랩타임 10.5초~
+위 터미널 1~4는 같고, 터미널 5 대신 실행합니다 (C++ PP 등 다른 `/drive` 발행 노드는 띄우지 않음).
 
+```bash
+cd ~/forza_ws/controller/learned
+python3 student_node.py --imu-mode vr --record ''
+```
+
+- `--imu-mode vr`: 횡가속도 입력을 `/car_state/odom` 속도 × IMU yaw rate로 계산합니다(학습 때와 같은 방식).
+- 측위 패치(`#10_pf_localization`)를 쓰려면 터미널 1에서 `pose_source:=pf`.
+- 알려진 약점: s≈22~24 m 헤어핀 안쪽에 장애물이 바짝 붙은 배치에서 멈출 수 있습니다. 플래너 경로 자체가 막히는 경우라 teacher도 같은 배치에서 멈춥니다.
+
+학습 순서 (gym): `controller/learned/scripts/train_all.sh` — 제어 MPPI teacher 주행 기록 → DAgger 6회 → 48시드 평가로 최선 student → PPO 36회 → 48시드 평가.
+gym 주행만 해 보려면 `STUDENT_IMU=ros python3 rollout.py --latency 15 5 --student models/student_pr11b_a18.pt`.
 
 ## 작업 규칙
 
