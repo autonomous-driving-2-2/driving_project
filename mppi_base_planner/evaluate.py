@@ -297,6 +297,8 @@ STUDENT = None  # 2단계: {"net": student_ctrl.StudentCtrl|None, "beta": teache
 TIMING = None   # ROS 타이밍 흉내 (--latency): {"mean": ms, "std": ms, "pp_period": ms} (None = 예전 동기식)
 
 
+STOP_PERTURB = 0.0
+
 class _TimedStep:
     """ROS 처럼: 플래너 20 Hz (obs 시점 자세로 경로를 월드 좌표로 바꿔 둠) → 가우시안 지연 후 경로 교체,
     C++ PP 는 pp_period (기본 25 ms = 40 Hz) 마다 지금 자세로 최신 경로를 추종, 물리 10 ms 마다 마지막 명령 적용."""
@@ -315,6 +317,7 @@ class _TimedStep:
         self.active, self.cmd, self.t, self.next_pp, self.prev_v = None, (0.0, 0.0), 0.0, 0.0, None
         self.__dict__.pop("_last_tick", None)
         self.__dict__.pop("_pend", None); self.__dict__.pop("_applied", None)
+        self._brake = 0
         if getattr(self, "ctrl", None) is not None:
             self.ctrl.reset()
         if getattr(self, "stu", None) is not None:
@@ -356,6 +359,19 @@ class _TimedStep:
         n_path = getattr(self.stu.get("net"), "n_path", None)                  # 학습된 student 는 자기 점 수, 아니면 N_PATH
         sc, vec = make_obs(g.scan(), imu, self.hist, path_ego(self.active, (st[0], st[1], st[4]), n_path))
         S = self.stu
+        if STOP_PERTURB > 0 and S.get("net") is not None:             # 외란: 임의 시점에 강제 감속·정지 → 정지 상태에서 재출발 학습/평가
+            if getattr(self, "_brake", 0) > 0:
+                self._brake -= 1
+                from student_ctrl import OUT_SCALE
+                cmd = (float(S["net"].raw(sc, vec)[0] * OUT_SCALE[0]), 0.0)
+                self.hist = self.hist[1:] + [cmd]
+                return cmd
+            if self.rng.random() < STOP_PERTURB:
+                self._brake = int(self.rng.integers(10, 60))
+                P = S.get("ppo")
+                if P is not None and P["rec"]:
+                    P["rec"][-1][6] = max(P["rec"][-1][6], 2)       # 잘림: 외란 구간 (정책 행동 아님) 은 기록 안 함
+                return self._student_tick()
         if S.get("ppo") is not None:                                 # 3단계 PPO 수집: 가우시안 탐색, 보상용 진행 s 기록
             P = S["ppo"]
             mu = S["net"].raw(sc, vec)                               # 정규화된 (조향, 속도)
@@ -366,7 +382,14 @@ class _TimedStep:
             rl = self.env.w.raceline
             s_rl, d_rl = rl.frenet(torch.tensor([[st[0], st[1]]], dtype=torch.float32))
             priv = np.array([st[3], st[2], st[5], st[6], float(d_rl[0])], np.float32)
-            P["rec"].append([sc, vec, priv, a.astype(np.float32), logp, float(s_rl[0]), 0])
+            rec = [sc, vec, priv, a.astype(np.float32), logp, float(s_rl[0]), 0]
+            if P.get("grid") is not None:                            # grid-map reward terms (grid_reward.py)
+                from grid_reward import path_terms
+                G = P["grid"]
+                G.set_boxes(g._RaceCar.static_obstacles if hasattr(g, "_RaceCar") else [])
+                e, ok = path_terms(G, self.active, (st[0], st[1]))
+                rec += [e, G.body_margin(st[0], st[1], st[4]), ok]
+            P["rec"].append(rec)
             self.hist = self.hist[1:] + [tuple(cmd)]
             return cmd
         if S.get("record") is None and S.get("net") is not None and S.get("beta", 0.0) <= 0.0:
@@ -616,6 +639,8 @@ def main():
     ap.add_argument("--record", default=None, help="student 입력 + teacher 라벨 저장 (.npz)")
     ap.add_argument("--ppo-sigma", nargs="+", default=None, help="3단계 PPO 수집: 탐색 σ (정규화 조향, 속도) 또는 ckpt (체크포인트의 학습된 logstd)")
     ap.add_argument("--ppo-record", default=None, help="PPO 전이 저장 (.npz)")
+    ap.add_argument("--stop-perturb", type=float, default=0.0, help="student 틱당 강제 정지 외란 확률 (재출발 학습/평가)")
+    ap.add_argument("--grid-reward", action="store_true", help="PPO 기록에 격자 지도 보상 항목 추가 (추종 오차, 차체 여유, 경로 안전)")
     ap.add_argument("--pp-hz", type=float, default=40.0, help="--latency 일 때 PP 주기 [Hz] (C++ controller_manager 40 Hz)")
     ap.add_argument("--noise", default=None, help="샘플링 노이즈 덮어쓰기 (예: bspline5_vshift, 기본: 학습 config)")
     ap.add_argument("--spline-mode", default=None, choices=["none", "pre", "post", "post_best"],
@@ -714,6 +739,8 @@ def main():
         if a.student != "none":
             from student_ctrl import load_student
             net = load_student(a.student)
+        global STOP_PERTURB
+        STOP_PERTURB = a.stop_perturb
         STUDENT = {"net": net, "beta": a.student_beta, "record": [] if a.record else None}
         if a.ppo_sigma is not None:
             if a.ppo_sigma == ["ckpt"]:
@@ -721,6 +748,9 @@ def main():
             else:
                 sig = np.array([float(x) for x in a.ppo_sigma])
             STUDENT["ppo"] = {"sigma": sig, "rec": []}
+            if a.grid_reward:
+                from grid_reward import GridMap
+                STUDENT["ppo"]["grid"] = GridMap(world.sim_cfg.paths.sim_map_stem)
     results = []
     TRAJ = {}
     for s in a.seeds:
@@ -738,7 +768,9 @@ def main():
         np.savez_compressed(a.ppo_record, scan=np.stack([r[0] for r in R]), vec=np.stack([r[1] for r in R]),
                             priv=np.stack([r[2] for r in R]), act=np.stack([r[3] for r in R]),
                             logp=np.array([r[4] for r in R], np.float32), s=np.array([r[5] for r in R], np.float32),
-                            done=np.array([r[6] for r in R], np.int8), L=float(world.raceline.length))
+                            done=np.array([r[6] for r in R], np.int8), L=float(world.raceline.length),
+                            **({"trk": np.array([r[7] for r in R], np.float32), "marg": np.array([r[8] for r in R], np.float32),
+                                "valid": np.array([r[9] for r in R], np.int8)} if len(R[0]) > 7 else {}))
     if STUDENT is not None and a.record:
         R = STUDENT["record"]
         Path(a.record).parent.mkdir(parents=True, exist_ok=True)

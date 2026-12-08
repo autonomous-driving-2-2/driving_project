@@ -94,6 +94,15 @@ class Args:
     # 보상
     crash: float = 20.0
     w_ds: float = 2.0
+    # 격자 지도 보상 (grid_reward.py, evaluate.py --grid-reward 로 기록한 경우만)
+    w_trk: float = 0.0
+    """플래너 경로 횡추종 오차² 벌점 (플래너 경로가 격자 기준 안전할 때만)"""
+    w_marg: float = 0.0
+    """차체 여유가 marg0 미만일 때 (marg0 - 여유)² 벌점"""
+    marg0: float = 0.10
+    w_stop: float = 0.0
+    """속도 v_stop 미만 틱마다 벌점 (정지 교착 방지)"""
+    v_stop: float = 0.5
 
 
 def parse_args() -> Args:
@@ -168,6 +177,16 @@ def load_rollout(files, args):
         dst[1:] = A[1:, 0] - A[:-1, 0]
         dst[1:][done[:-1] > 0] = 0.0
         r = ds - args.w_ds * dst ** 2
+        if "trk" in d.files and (args.w_trk > 0 or args.w_marg > 0):
+            trk, marg, valid = d["trk"], d["marg"], d["valid"].astype(np.float64)
+            r = r - args.w_trk * valid * np.minimum(trk, 1.0) ** 2
+            r = r - args.w_marg * np.maximum(0.0, args.marg0 - marg) ** 2
+            stats["trk"] = stats.get("trk", 0.0) + float(trk.sum()); stats["lowm"] = stats.get("lowm", 0) + int((marg < args.marg0).sum())
+            stats["valid"] = stats.get("valid", 0.0) + float(valid.sum())
+        if args.w_stop > 0:
+            slow = d["priv"][:, 0] < args.v_stop
+            r = r - args.w_stop * slow
+            stats["slow"] = stats.get("slow", 0) + int(slow.sum())
         r[done == 1] -= args.crash
         # CleanRL 규약: dones[t] = obs[t] 가 새 에피소드 첫 관측 (직전 전이에서 끝남)
         dn = np.zeros(n, np.float32)
@@ -191,6 +210,10 @@ if __name__ == "__main__":
     N = len(rewards)
     print(f"files {len(files)} ticks {N} crashes {st['crash']} ({st['crash'] / max(N, 1) * 4000:.2f}/100 s) "
           f"progress {st['prog'] / max(N, 1) * 40:.2f} m/s", flush=True)
+    if "slow" in st:
+        print(f"slow(<{args.v_stop} m/s) ticks {st['slow'] / N * 100:.2f}%", flush=True)
+    if "trk" in st:
+        print(f"grid: track err {st['trk'] / N:.3f} m  margin<{args.marg0} {st['lowm'] / N * 100:.1f}%  planner path valid {st['valid'] / N * 100:.1f}%", flush=True)
 
     # agent: actor 는 student 체크포인트, critic 은 이어서 학습
     ck = torch.load(args.actor, map_location="cpu", weights_only=False)

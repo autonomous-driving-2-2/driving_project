@@ -54,3 +54,23 @@ python3 student_node.py --checkpoint ../share_student/student_pr11b_a18.pt --imu
 ## 알려진 약점
 
 s≈22~24 m 헤어핀 안쪽에 장애물이 바짝 붙은 배치에서 장애물 앞에 멈출 수 있습니다. 플래너 경로 자체가 막히는 경우라 teacher(제어 MPPI)도 같은 배치에서 멈춥니다.
+
+## #14 RL fine-tuning with the grid-map reward
+
+- `student_rl_g3_a12.pt` (recommended): PPO from `student_pr11b_a18.pt`. The input is still the #13 planner path, lidar and IMU.
+  - Grid reward: tracking error to the planner path (only where the path is grid-safe), plus a body-margin penalty (`mppi_base_planner/grid_reward.py`).
+  - Random forced-brake perturbation (`--stop-perturb 0.003`) and a standstill penalty (`--w-stop 0.1`).
+- `student_rl_g2_a12.pt`: same without the standstill penalty.
+- Python sim, 12 seeds x 10 laps, 5 obstacles:
+
+  | model | clean lap | failures (obstacle/wall/stuck) |
+  |---|---|---|
+  | a18 | 8.43 s | 18 (9/6/3) |
+  | g2_a12 | 8.01 s | 6 (3/0/3) |
+  | g3_a12 | 7.96 s | 8 (3/4/1) |
+
+- Known issue: the seed 2026 lap-5 chicane (two obstacles close together) still fails about 1 in 3 ROS runs. At that chicane the planner paths come within 0-10 cm of the obstacles, which is under the car half-width.
+- Run from `mppi_base_planner`:
+  ```
+  INIT=<start ckpt> COLLECT_EXTRA="--stop-perturb 0.003" rl_grid/rl_loop.sh NAME ITERS --w-trk 2.0 --w-marg 30.0 --marg0 0.2 --bc-coef 0.3 --w-stop 0.1
+  ```
