@@ -26,7 +26,7 @@ for k in $(seq $start $((IT-1))); do
   python3 ppo_cleanrl.py --data "$D/it$k/*.npz" --actor $D/a$k.pt --ref $D/a0.pt --critic $D/critic.pt --out $D/a$((k+1)).pt --cuda false "$@" > $D/ppo$k.log 2>&1
   echo "it $k $(head -2 $D/ppo$k.log | tr '\n' ' ') | $(grep -E 'early stop|explained' $D/ppo$k.log | tr '\n' ' ') | $(( $(date +%s)-t0 ))s" >> $D/progress.log
   if [ $(( (k+1) % 3 )) -eq 0 ]; then
-    EXTRA= rl_grid/evalstu.sh $D/a$((k+1)).pt ${N}_a$((k+1)) > $D/eval_a$((k+1)).log 2>&1; EXTRA="--stop-perturb 0.003" rl_grid/evalstu.sh $D/a$((k+1)).pt ${N}_p$((k+1)) > /dev/null 2>&1
+    SEEDS="${EVAL_SEEDS:-7 42 100 2026 5 301 302 303 304 305 11 23}" EXTRA= rl_grid/evalstu.sh $D/a$((k+1)).pt ${N}_a$((k+1)) > $D/eval_a$((k+1)).log 2>&1; EXTRA="${EVAL_PERTURB:---stop-perturb 0.003}" rl_grid/evalstu.sh $D/a$((k+1)).pt ${N}_p$((k+1)) > /dev/null 2>&1
     echo "eval a$((k+1)): $(python3 rl_grid/evsum.py ${N}_a$((k+1))) // perturb: $(python3 rl_grid/evsum.py ${N}_p$((k+1)))" >> $D/progress.log
   fi
 done

@@ -63,6 +63,8 @@ class StudentNode:
     def on_scan(self, m):
         r = np.asarray(m.ranges, dtype=np.float32)
         self.scan = np.nan_to_num(r, nan=10.0, posinf=10.0, neginf=0.0)
+        if getattr(self, "ang", None) is None or len(self.ang) != len(r):
+            self.ang = m.angle_min + m.angle_increment * np.arange(len(r))
 
     def on_imu(self, m):
         ax, ay = m.linear_acceleration.x, m.linear_acceleration.y
@@ -87,6 +89,25 @@ class StudentNode:
         self.wp = np.array([[w.x_m, w.y_m, w.vx_mps] for w in m.wpnts], dtype=np.float64)
         self.wp_t = time.monotonic()
 
+    def restart(self, steer, speed):
+        """정지 교착 해소: 차가 restart_after 초 넘게 서 있고 네트워크가 속도를 안 내면, 조향 방향 앞이
+        restart_clear [m] 넘게 비어 있을 때만 restart_speed 로 천천히 출발 (조향은 네트워크 그대로)."""
+        if self.a.restart_speed <= 0 or getattr(self, "ang", None) is None:
+            return speed
+        dt = 1.0 / self.a.rate
+        c = float(np.clip(steer, -0.5, 0.5))                       # 조향 쪽으로 기운 앞 부채꼴 (±0.35 rad)
+        cone = np.abs(self.ang - c) < 0.35
+        clear = bool(cone.any()) and float(self.scan[cone].min()) > self.a.restart_clear
+        self.rs_t = max(getattr(self, "rs_t", 0.0) - dt, 0.0)
+        if self.rs_t > 0:                                           # 재출발 직후: 저속 제한, 조향 쪽이 막히면 정지
+            return min(speed, 2.0 * self.a.restart_speed) if clear else 0.0
+        stopped = abs(self.odom[0]) < 0.2 and speed < self.a.restart_speed
+        self.stall_t = getattr(self, "stall_t", 0.0) + dt if stopped else 0.0
+        if self.stall_t >= self.a.restart_after and clear:
+            self.rs_t, self.stall_t = 1.0, 0.0
+            return max(speed, self.a.restart_speed)
+        return speed
+
     def publish(self, steer, speed):
         msg = AckermannDriveStamped()
         msg.header.stamp = self.node.get_clock().now().to_msg()
@@ -108,6 +129,7 @@ class StudentNode:
         sc, vec = make_obs(self.scan, self.imu_last, list(self.hist), path_ego(self.wp, self.pose, self.ctrl.n_path))
         steer, speed = self.ctrl(sc, vec)
         speed = min(speed, self.a.v_max)
+        speed = self.restart(steer, speed)
         self.publish(steer, speed)
         if self.rec is not None:                    # 입력 분포 진단용 (gym 학습 데이터와 비교)
             self.rec.append((sc, vec, np.array([steer, speed], np.float32), time.monotonic() - self.wp_t, time.monotonic(),
@@ -134,6 +156,9 @@ def main():
     ap.add_argument("--wp-timeout", type=float, default=0.5)
     ap.add_argument("--v-max", type=float, default=14.0)
     ap.add_argument("--threads", type=int, default=1)
+    ap.add_argument("--restart-speed", type=float, default=1.0, help="정지 교착 때 출발 속도 [m/s] (0 = 끔)")
+    ap.add_argument("--restart-after", type=float, default=0.5, help="이 시간 [s] 넘게 서 있으면 재출발 검토")
+    ap.add_argument("--restart-clear", type=float, default=0.5, help="조향 쪽 앞 라이다 최소 거리 [m] 이상일 때만 출발")
     ap.add_argument("--record", default=None, help="종료 때 입력·출력 저장 (.npz) — gym 분포와 비교 진단용")
     a, _ = ap.parse_known_args()
     import torch
