@@ -299,6 +299,7 @@ TIMING = None   # ROS 타이밍 흉내 (--latency): {"mean": ms, "std": ms, "pp_
 
 STOP_PERTURB = 0.0
 PATH_PERTURB = 0.0
+PATH_FLIP = 0.0
 
 class _TimedStep:
     """ROS 처럼: 플래너 20 Hz (obs 시점 자세로 경로를 월드 좌표로 바꿔 둠) → 가우시안 지연 후 경로 교체,
@@ -361,7 +362,20 @@ class _TimedStep:
             if self.rng.random() >= PATH_PERTURB:
                 return wp
             self._bad_t, self._bad_k = int(self.rng.integers(40, 100)), float(self.rng.uniform(0.6, 1.1))
+            self._bad_mode = "flip" if self.rng.random() < PATH_FLIP else "pull"
+            self._flip_n, self._flip_off = 0, 0.0
         self._bad_t -= 1
+        if self._bad_mode == "flip":                                # 플래너가 좌우를 번갈아 고르는 흔들림 흉내
+            if self._flip_n <= 0:
+                self._flip_n = int(self.rng.integers(3, 9))
+                self._flip_off = float(self.rng.choice([-1.0, 1.0]) * self.rng.uniform(0.3, 0.9))
+            self._flip_n -= 1
+            out = np.array(wp, dtype=np.float64, copy=True)
+            dxy = np.gradient(out[:, :2], axis=0)
+            nrm = np.stack([-dxy[:, 1], dxy[:, 0]], -1) / np.maximum(np.linalg.norm(dxy, axis=1, keepdims=True), 1e-6)
+            arc = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(out[:, :2], axis=0), axis=1))]
+            out[:, :2] += nrm * (self._flip_off * np.clip(arc / 2.0, 0.0, 1.0))[:, None]
+            return out
         boxes = getattr(self.env.gym, "_RaceCar", None)
         boxes = boxes.static_obstacles if boxes is not None else []
         if not boxes:
@@ -667,6 +681,7 @@ def main():
     ap.add_argument("--ppo-sigma", nargs="+", default=None, help="3단계 PPO 수집: 탐색 σ (정규화 조향, 속도) 또는 ckpt (체크포인트의 학습된 logstd)")
     ap.add_argument("--ppo-record", default=None, help="PPO 전이 저장 (.npz)")
     ap.add_argument("--path-perturb", type=float, default=0.0, help="student 틱당 '장애물 관통 경로' 외란 시작 확률 (1~2.5 s 지속)")
+    ap.add_argument("--path-flip", type=float, default=0.0, help="--path-perturb 구간 중 '좌우 흔들림' 외란 비율 (나머지는 장애물 쪽 당김)")
     ap.add_argument("--stop-perturb", type=float, default=0.0, help="student 틱당 강제 정지 외란 확률 (재출발 학습/평가)")
     ap.add_argument("--grid-reward", action="store_true", help="PPO 기록에 격자 지도 보상 항목 추가 (추종 오차, 차체 여유, 경로 안전)")
     ap.add_argument("--pp-hz", type=float, default=40.0, help="--latency 일 때 PP 주기 [Hz] (C++ controller_manager 40 Hz)")
@@ -767,8 +782,8 @@ def main():
         if a.student != "none":
             from student_ctrl import load_student
             net = load_student(a.student)
-        global STOP_PERTURB, PATH_PERTURB
-        STOP_PERTURB, PATH_PERTURB = a.stop_perturb, a.path_perturb
+        global STOP_PERTURB, PATH_PERTURB, PATH_FLIP
+        STOP_PERTURB, PATH_PERTURB, PATH_FLIP = a.stop_perturb, a.path_perturb, a.path_flip
         STUDENT = {"net": net, "beta": a.student_beta, "record": [] if a.record else None}
         if a.ppo_sigma is not None:
             if a.ppo_sigma == ["ckpt"]:
