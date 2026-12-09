@@ -530,6 +530,8 @@ def evaluate(world: World, planner: Planner, pp: PurePursuit, seed: int, laps: i
     records, latencies, lap_events, traj = [], [], [], []
     lap_t, progress, slow_t, t = 0.0, 0.0, 0.0, 0.0
     prev_s = float(rl.frenet(torch.tensor(pose[:2], dtype=torch.float32))[0])
+    if START_POSE is not None:                          # ROS: 장애물은 결승선 (s=0) 통과 때만 다시 놓임 → 첫 배치는 선까지 + 한 바퀴
+        progress = prev_s - rl.length
     while len(records) < laps:
         obs = env.observe()
         t0 = time.perf_counter()

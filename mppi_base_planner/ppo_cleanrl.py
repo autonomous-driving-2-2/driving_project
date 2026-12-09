@@ -100,6 +100,9 @@ class Args:
     w_marg: float = 0.0
     """차체 여유가 marg0 미만일 때 (marg0 - 여유)² 벌점"""
     marg0: float = 0.10
+    w_slip: float = 0.0
+    """차체 미끄럼각 |beta| 가 slip0 를 넘으면 (|beta| - slip0)² 벌점 (급제동·미끄러짐 방지)"""
+    slip0: float = 0.3
     w_stop: float = 0.0
     """속도 v_stop 미만 틱마다 벌점 (정지 교착 방지)"""
     v_stop: float = 0.5
@@ -183,6 +186,8 @@ def load_rollout(files, args):
             r = r - args.w_marg * np.maximum(0.0, args.marg0 - marg) ** 2
             stats["trk"] = stats.get("trk", 0.0) + float(trk.sum()); stats["lowm"] = stats.get("lowm", 0) + int((marg < args.marg0).sum())
             stats["valid"] = stats.get("valid", 0.0) + float(valid.sum())
+        if args.w_slip > 0:
+            r = r - args.w_slip * np.maximum(0.0, np.abs(d["priv"][:, 3]) - args.slip0) ** 2
         if args.w_stop > 0:
             slow = d["priv"][:, 0] < args.v_stop
             r = r - args.w_stop * slow
