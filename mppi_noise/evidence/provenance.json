@@ -1,0 +1,92 @@
+{
+  "date": "2026-11-29",
+  "main_commit": "840c0e1a38f24014369ebb3943d0354c5c8a3ca4",
+  "core_implementation_commit": "46242f5",
+  "model": {
+    "path": "mppi_planner/checkpoint.pt",
+    "checkpoint_source": "runs/p60/ckpt_003000.pt",
+    "sha256": "2375ecdf6a59665d32c61ae5d78a3c9d6c9ccb1c7ff19ee6b5b4ce71f8160db7",
+    "weights_changed": false,
+    "advertised_t148_checkpoint_available": false,
+    "teammate_13s_baseline_reproduced": false
+  },
+  "map": {
+    "branch": "controller_mppi_berlin",
+    "commit": "dcb75b8db813ffad5bb2c86b08a4e5c97d779181",
+    "usage": "Berlin map resources only; no unmerged controller algorithm used",
+    "official_evaluation_assets_identity_verified": false,
+    "global_raceline_changed": false
+  },
+  "scope": {
+    "actual_cpp_class_compiled": true,
+    "python_pp_control_loop_used": false,
+    "real_ros_waypoint_conversion_checked_cases": 20,
+    "full_ros_graph_driving_tested": false,
+    "gt_diagnostic_inputs": true,
+    "professor_simulator_modified": false,
+    "professor_race_manager_modified": false,
+    "physics_hz": 100,
+    "planner_hz": 20,
+    "cpp_hz": 40,
+    "first_contact_terminates": true,
+    "collision_reset_teleport": false,
+    "requested_obstacles": 9,
+    "actual_count_is_logged_and_can_be_lower": true,
+    "requested_laps_per_case": 20,
+    "seeds": [
+      30103,
+      30104,
+      30105
+    ],
+    "K": 256,
+    "gap": true,
+    "hold_bonus": 200
+  },
+  "profiles": {
+    "main": {
+      "max_lat_acc": 4.8,
+      "brake_decel": 2.2,
+      "m_l1": 0.35,
+      "lat_err_coeff": 0.1
+    },
+    "readme": {
+      "max_lat_acc": 16.0,
+      "brake_decel": 3.0,
+      "m_l1": 0.4,
+      "lat_err_coeff": 0.0
+    }
+  },
+  "coverage": {
+    "frozen_main_v1_cases": 18,
+    "frozen_readme_v1_cases": 18,
+    "twenty_lap_completions": 0,
+    "main_controller_prox_laguerre_clean_laps": [
+      7,
+      11,
+      3
+    ],
+    "main_controller_prox_laguerre_partial_clean_lap_means_s": [
+      15.328571428571427,
+      15.626363636363637,
+      15.506666666666668
+    ],
+    "readme_all_methods_first_lap_contacts": true,
+    "validated_under_13s_twenty_lap_result": false
+  },
+  "interpretation": [
+    "All 36 frozen cases are included, including failures.",
+    "The 7/11/3 circuits are diagnostic progress-based circuits, not official race-manager counts.",
+    "Partial clean-lap means are not twenty-lap means.",
+    "Different trajectory durations and speed profiles confound unpaired whole-run steering comparisons.",
+    "There is a low-speed reliability signal, but no validated high-speed or official-scoring improvement.",
+    "Results cannot establish superiority over the unavailable t148 + tuned PP teammate system."
+  ],
+  "sources": [
+    "https://github.com/autonomous-driving-2-2/driving_project",
+    "https://arxiv.org/html/2503.11717v3",
+    "https://arxiv.org/html/2611.24106v1",
+    "https://arxiv.org/html/2609.00941v1",
+    "https://doi.org/10.3390/drones10020096",
+    "https://arxiv.org/abs/2504.10962"
+  ]
+}

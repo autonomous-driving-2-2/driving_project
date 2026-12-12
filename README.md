@@ -125,6 +125,10 @@ python3 student_node.py --imu-mode vr --record ''
 학습 순서 (gym): `controller/learned/scripts/train_all.sh` — 제어 MPPI teacher 주행 기록 → DAgger 6회 → 48시드 평가로 최선 student → PPO 36회 → 48시드 평가.
 gym 주행만 해 보려면 `STUDENT_IMU=ros python3 rollout.py --latency 15 5 --student models/student_pr11b_a18.pt`.
 
+## MPPI 샘플링 개선 실험
+
+양진우는 기존 NN을 유지한 공간 LP / Laguerre 노이즈와 이전 경로 유지 방식을 비교하고 있습니다. 기본 MPPI 실행은 그대로이며, [mppi_noise/README.md](mppi_noise/README.md)에 설정 전환 방법과 실험 한계를 정리했습니다. 현재 공유된 p60 모델의 진단 실험이며, 팀의 t148 모델이나 13초 기록보다 개선되었다고 검증한 결과는 아닙니다.
+
 ## 작업 규칙
 
 - `main`에 직접 push하지 않습니다. 브랜치에서 작업한 뒤 Pull Request를 올려 merge합니다.

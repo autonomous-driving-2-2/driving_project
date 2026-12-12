@@ -1,0 +1,13 @@
+# 양진우: spatial LP + carried nominal + C++ waypoint geometry (experimental).
+method: spatial_lp
+base: smooth
+cutoff: 0.20
+order: 2
+grid_step: 0.02
+cost_geometry: cpp
+include_mean: true
+prior_mode: proximal
+prior_weight: 0.02
+initial_speed: policy
+carry: true
+reproject_group_hold: true
