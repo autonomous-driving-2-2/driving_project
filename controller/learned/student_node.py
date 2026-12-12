@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""학습 컨트롤러 student ROS 노드 (2026-12-02). C++ PP 대신 /drive 를 낸다.
+"""학습 컨트롤러 student ROS 노드. 플래너 경로를 따라가며 /drive 를 낸다.
 
 입력 (실차에서 얻을 수 있는 것만, 속도 GT 안 씀):
   /scan                 LaserScan 1080 빔 → 4 칸마다 270 빔 → 1D CNN
@@ -8,7 +8,7 @@
   /local_waypoints      MPPI 플래너 경로 (map 좌표) → /car_state/pose 로 차 좌표 변환, 앞 11 점 (x, y, v)
 출력: /drive AckermannDriveStamped, 40 Hz (C++ controller_manager 와 같은 주기).
 
-    python3 student_node.py [--checkpoint models/student_pr11b_a18.pt] --imu-mode vr
+    python3 student_node.py [--checkpoint ../../share_student/student_rl_g7_a15.pt] --imu-mode vr
 
 --imu-mode
   raw     IMU 메시지 그대로 (실차 IMU = 구심 가속도 포함, 학습 때 흉내낸 것과 같은 물리량)
@@ -34,11 +34,14 @@ from sensor_msgs.msg import Imu, LaserScan
 from student import load_student, make_obs, path_ego
 
 
+# yaw_of 함수는 김민호 담당
 def yaw_of(q) -> float:
     return math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
 
 
+# StudentNode 클래스는 김민호 담당
 class StudentNode:
+    # __init__ 함수는 김민호 담당
     def __init__(self, node, a):
         from f110_msgs.msg import WpntArray
         self.node, self.a = node, a
@@ -61,12 +64,14 @@ class StudentNode:
         self.rec = [] if a.record else None
         node.get_logger().info(f"student {a.checkpoint}  imu {a.imu_topic} ({a.imu_mode})  {a.rate} Hz → {a.drive_topic}")
 
+    # on_scan 함수는 김민호 담당 (라이다 각도 계산 2줄은 최영진)
     def on_scan(self, m):
         r = np.asarray(m.ranges, dtype=np.float32)
         self.scan = np.nan_to_num(r, nan=10.0, posinf=10.0, neginf=0.0)
         if getattr(self, "ang", None) is None or len(self.ang) != len(r):
             self.ang = m.angle_min + m.angle_increment * np.arange(len(r))
 
+    # on_imu 함수는 김민호 담당
     def on_imu(self, m):
         ax, ay = m.linear_acceleration.x, m.linear_acceleration.y
         r = m.angular_velocity.z
@@ -77,19 +82,23 @@ class StudentNode:
             ay = self.odom[0] * r
         self.imu_buf.append((r, ax, ay))
 
+    # on_odom 함수는 김민호 담당
     def on_odom(self, m):
         self.odom = (m.twist.twist.linear.x, m.twist.twist.linear.y)
 
+    # on_pose 함수는 김민호 담당
     def on_pose(self, m):
         p = m.pose
         self.pose = (p.position.x, p.position.y, yaw_of(p.orientation))
 
+    # on_wp 함수는 김민호 담당
     def on_wp(self, m):
         if len(m.wpnts) < 2:
             return
         self.wp = np.array([[w.x_m, w.y_m, w.vx_mps] for w in m.wpnts], dtype=np.float64)
         self.wp_t = time.monotonic()
 
+    # restart 함수는 최영진 담당 (#14 정지 재출발)
     def restart(self, steer, speed):
         """정지 교착 해소: 차가 restart_after 초 넘게 서 있고 네트워크가 속도를 안 내면, 조향 방향 앞이
         restart_clear [m] 넘게 비어 있을 때만 restart_speed 로 천천히 출발 (조향은 네트워크 그대로)."""
@@ -109,6 +118,7 @@ class StudentNode:
             return max(speed, self.a.restart_speed)
         return speed
 
+    # publish 함수는 김민호 담당
     def publish(self, steer, speed):
         msg = AckermannDriveStamped()
         msg.header.stamp = self.node.get_clock().now().to_msg()
@@ -117,6 +127,7 @@ class StudentNode:
         msg.drive.speed = float(speed)
         self.pub.publish(msg)
 
+    # tick 함수는 김민호 담당 (restart 호출은 최영진)
     def tick(self):
         if self.imu_buf:
             self.imu_last = np.mean(np.asarray(self.imu_buf), 0)
@@ -143,9 +154,10 @@ class StudentNode:
                                         f"imu r {self.imu_last[0]:+.2f} ax {self.imu_last[1]:+.2f} ay {self.imu_last[2]:+.2f}  wp {len(self.wp)}")
 
 
+# main 함수는 김민호 담당 (--restart-* 인자는 최영진)
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--checkpoint", default=str(Path(__file__).resolve().parent / "models" / "student_pr11b_a18.pt"))
+    ap.add_argument("--checkpoint", default=str(Path(__file__).resolve().parents[2] / "share_student" / "student_rl_g7_a15.pt"))
     ap.add_argument("--scan-topic", default="/scan")
     ap.add_argument("--imu-topic", default="/vesc/sensors/imu/raw")
     ap.add_argument("--imu-mode", default="bridge", choices=["raw", "bridge", "vr"])

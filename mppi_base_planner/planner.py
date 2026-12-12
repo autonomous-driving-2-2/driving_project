@@ -27,6 +27,7 @@ FIXED_COST_PARAMS = {"dyn_power": 1.0, "kappa_mode": "robust", "accel_dist": "ra
                      "speed_reward_mask": -1}
 
 
+# fill_narrow_gaps 함수는 김민호 담당
 def fill_narrow_gaps(scan: np.ndarray, angles: np.ndarray, width: float, jump: float) -> np.ndarray:
     """라이다 (N,) 에서 차보다 좁은 틈을 메운다.
     이웃 빔 거리가 jump 넘게 튀는 곳 = 물체 끝 (틈 시작). 그 끝점 p_i 에서 틈 건너편으로 빔을 따라가며
@@ -60,7 +61,9 @@ def fill_narrow_gaps(scan: np.ndarray, angles: np.ndarray, width: float, jump: f
     return out.astype(np.asarray(scan).dtype)
 
 
+# Planner 클래스는 김민호 담당
 class Planner:
+    # __init__ 함수는 김민호 담당
     def __init__(self, model, cost, log_lam, K: int, sigma_min=None, noise: str = "mixbs5_vshift",
                  selector: GapSelector | None = None, device: str = "cpu", seed: int = 0, gap_fill=None):
         self.device = torch.device(device)                 # 모델·cost 계산 장치 (관측 정규화·묶기는 CPU)
@@ -71,10 +74,12 @@ class Planner:
         self.gap_fill = gap_fill if gap_fill and gap_fill.get("width", 0) > 0 else None   # {width, jump}: 좁은 틈 메우기
         self.last = None
 
+    # reset 함수는 김민호 담당
     def reset(self):
         if self.selector is not None:
             self.selector.reset()
 
+    # plan 함수는 김민호 담당
     @torch.no_grad()
     def plan(self, obs: dict):
         """관측 하나 → 라이다 기준 경로 점 (n, 2), 점마다 목표 속도 (n,)."""
@@ -101,6 +106,7 @@ class Planner:
         return polar_to_xy(path[0, :, 0], self.cost.radii.cpu()).numpy(), path[0, :, 1].numpy()
 
 
+# path_to_waypoints 함수는 최영진 담당 (#7 ros_node.local_waypoints 를 김민호가 옮김)
 def path_to_waypoints(xy, speeds, pose, offset):
     """라이다 기준 경로 → 맵 기준 웨이포인트 (/local_waypoints 와 같은 값).
     차 위치 (base_link) 를 첫 점으로 넣고, 곡률은 연속 세 점의 외접원. 반환 (N, 8): x, y, vx, share, s, kappa, psi, ax
@@ -138,6 +144,7 @@ def path_to_waypoints(xy, speeds, pose, offset):
 
 
 # ---------------------------------------------------------------------------------- 설정·불러오기
+# _merge 함수는 김민호 담당
 def _merge(a: dict, b: dict) -> dict:
     out = copy.deepcopy(a)
     for k, v in (b or {}).items():
@@ -145,6 +152,7 @@ def _merge(a: dict, b: dict) -> dict:
     return out
 
 
+# load_cfg 함수는 김민호 담당
 def load_cfg(paths) -> dict:
     """yaml 여러 개를 차례로 덮어 합침 (상대 경로는 이 폴더 기준도 찾음)."""
     cfg: dict = {}
@@ -156,6 +164,7 @@ def load_cfg(paths) -> dict:
     return cfg
 
 
+# set_key 함수는 김민호 담당
 def set_key(cfg: dict, kv: str) -> None:
     """'a.b.c=값' 덮어쓰기 (값은 yaml)."""
     k, v = kv.split("=", 1)
@@ -166,17 +175,20 @@ def set_key(cfg: dict, kv: str) -> None:
     d[last] = yaml.safe_load(v)
 
 
+# ring_radii 함수는 김민호 담당
 def ring_radii(pc: dict) -> torch.Tensor:
     """링 반지름 r_i = r0 · ratio^i (i = 0..n-1)."""
     return pc["r0"] * pc["ratio"] ** torch.arange(pc["n_rings"], dtype=torch.float32)
 
 
+# make_world 함수는 김민호 담당
 def make_world(cfg: dict, map_name: str | None = None) -> World:
     pc, tr = cfg["planner"], cfg.get("track", {})
     return World(map_name or tr.get("map_name") or cfg.get("maps", ["hyhall12"])[0], k_raceline=pc["k_raceline"],
                  rl_spacing=pc["rl_spacing"], rl_start=pc["rl_start"], race_stack=tr.get("race_stack"))
 
 
+# build 함수는 김민호 담당
 def build(cfg: dict, map_name: str | None = None):
     """설정 → (world, model, cost, log_lam). 모델은 새로 만든 가중치."""
     pc, cc = cfg["planner"], cfg["cost"]
@@ -195,6 +207,7 @@ def build(cfg: dict, map_name: str | None = None):
     return world, model, cost, torch.tensor(math.log(cc["lam"]))
 
 
+# make_planner 함수는 김민호 담당
 def make_planner(cfg: dict, model, cost, log_lam, world: World, device: str = "cpu", seed: int = 0) -> Planner:
     pc = cfg["planner"]
     gap = pc.get("gap")
@@ -203,6 +216,7 @@ def make_planner(cfg: dict, model, cost, log_lam, world: World, device: str = "c
                    selector=sel, device=device, seed=seed, gap_fill=pc.get("gap_fill"))
 
 
+# load_planner 함수는 김민호 담당
 def load_planner(config, checkpoint, map_name: str | None = None, overrides=(), device: str = "cpu"):
     """설정 (yaml 경로 또는 목록) + 체크포인트 → (world, planner, cfg). overrides: 'a.b=값' 목록."""
     cfg = load_cfg(config)

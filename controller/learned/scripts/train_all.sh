@@ -1,4 +1,4 @@
-# 처음부터 전체: DAgger → 48 시드 평가로 최선 student → PPO → 48 시드 평가 (pr11b_a18 을 만든 순서)
+# 처음부터 전체: DAgger → 48 시드 평가로 최선 student → PPO → 48 시드 평가
 #   bash train_all.sh TAG
 source "$(dirname "$0")/common.sh"
 TAG=$1; S=scripts

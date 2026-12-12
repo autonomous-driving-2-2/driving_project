@@ -33,11 +33,16 @@
 #   - 보상 (env 쪽, --reward path 기본): 플래너 경로 진행 − w_lat·경로 횡오차² − w_slow·[v < v_slow] − w_ds·Δ조향²
 #     − crash (충돌·멈춤 재시작). --reward raceline = 예전 레이스라인 Δs 진행. 원본 NormalizeReward 와 같은 방식으로
 #     할인 수익 표준편차로 나눔 (RunningMeanStd 상태는 critic 체크포인트에 저장해 반복 간 유지).
+#     격자 지도 보상 항목 (선택, 기본 0): w_trk·추종 오차², w_marg·차체 여유 부족², w_slip·미끄럼², w_stop·[정지]
+#     (#14_rl_controller 에서 추가, mppi_base_planner/grid_reward.py).
 #   - 사전학습 (DAgger) actor 에서 시작하므로 원본 loss 에 BC 항 bc_coef·‖μ − μ_ref‖² 추가 (bc_coef=0 이면 원본과 같음),
-#     actor / critic 학습률 분리.
+#     actor / critic 학습률 분리, 학습률 annealing 없음.
+#   - 하이퍼파라미터: 원본과 다른 것 = actor lr 3e-5 (원본 3e-4), update_epochs 4 (원본 10), target_kl 0.02 (원본 없음).
+#     원본과 같은 것 = γ 0.99, λ 0.95, clip 0.2, minibatch 32, vf_coef 0.5, ent_coef 0, max_grad_norm 0.5, Adam eps 1e-5.
+#   - 그대로 둔 것: GAE, clipped surrogate loss, value clipping, advantage 정규화, approx_kl 계산, gradient norm clip.
 """
-python ppo_cleanrl.py --data 'runs/student/pc1/it3/*.npz' --actor runs/student/pc1/a3.pt --ref runs/student/pc1/a0.pt \
-    --critic runs/student/pc1/critic.pt --out runs/student/pc1/a4.pt
+python ppo_cleanrl.py --data 'runs/<TAG>/it3/*.npz' --actor runs/<TAG>/a3.pt --ref runs/<TAG>/a0.pt \
+    --critic runs/<TAG>/critic.pt --out runs/<TAG>/a4.pt
 """
 
 import argparse
@@ -56,6 +61,7 @@ from torch.distributions.normal import Normal
 from student import StudentNet
 
 
+# Args 클래스는 김민호 담당 (CleanRL 하이퍼파라미터 기반, w_trk ~ v_stop 은 최영진 #14)
 @dataclass
 class Args:
     data: str = ""
@@ -99,12 +105,25 @@ class Args:
     w_ds: float = 2.0
     w_lat: float = 20.0
     """플래너 경로 횡오차² 벌점 가중치 [1/m²]. 경로가 50 ms 마다 차 위치에서 새로 나와 횡오차가 작음
-    (a18 PPO 수집: 평균 0.02 m, 상위 5% 0.05 m) → 20 이면 0.05 m 에서 틱당 0.05 (진행 ≈ 0.15/틱의 1/3)"""
+    (PPO 수집 데이터: 평균 0.02 m, 상위 5% 0.05 m) → 20 이면 0.05 m 에서 틱당 0.05 (진행 ≈ 0.15/틱의 1/3)"""
     v_slow: float = 1.5
     """이 속도 [m/s] 밑이면 매 틱 w_slow 벌점"""
     w_slow: float = 0.2
+    # 격자 지도 보상 (rollout.py --grid-reward 로 기록한 경우만, mppi_base_planner/grid_reward.py)
+    w_trk: float = 0.0
+    """플래너 경로 횡추종 오차² 벌점 (플래너 경로가 격자 기준 안전할 때만)"""
+    w_marg: float = 0.0
+    """차체 여유가 marg0 미만일 때 (marg0 - 여유)² 벌점"""
+    marg0: float = 0.10
+    w_slip: float = 0.0
+    """차체 미끄럼각 |β| 가 slip0 를 넘으면 (|β| - slip0)² 벌점 (급제동·미끄러짐 방지)"""
+    slip0: float = 0.3
+    w_stop: float = 0.0
+    """속도 v_stop 미만 틱마다 벌점 (정지 교착 방지)"""
+    v_stop: float = 0.5
 
 
+# parse_args 함수는 김민호 담당
 def parse_args() -> Args:
     ap = argparse.ArgumentParser()
     for f in dataclasses.fields(Args):
@@ -118,12 +137,15 @@ def parse_args() -> Args:
     return Args(**vars(ap.parse_args()))
 
 
+# RunningMeanStd 클래스는 김민호 담당 (gymnasium RunningMeanStd 와 같은 계산)
 class RunningMeanStd:
     """gymnasium.wrappers.normalize.RunningMeanStd 와 같음 (NormalizeReward 가 쓰는 것)."""
 
+    # __init__ 함수는 김민호 담당
     def __init__(self, epsilon=1e-4):
         self.mean, self.var, self.count = 0.0, 1.0, epsilon
 
+    # update 함수는 김민호 담당
     def update(self, x):
         bm, bv, bc = float(np.mean(x)), float(np.var(x)), len(x)
         delta, tot = bm - self.mean, self.count + bc
@@ -132,13 +154,16 @@ class RunningMeanStd:
         self.mean, self.var, self.count = new_mean, m2 / tot, tot
 
 
+# layer_init 함수는 김민호 담당 (CleanRL 원본 그대로)
 def layer_init(layer, std=np.sqrt(2), bias_const=0.0):
     torch.nn.init.orthogonal_(layer.weight, std)
     torch.nn.init.constant_(layer.bias, bias_const)
     return layer
 
 
+# Agent 클래스는 김민호 담당 (CleanRL Agent 를 student 구조로 바꿈)
 class Agent(nn.Module):
+    # __init__ 함수는 김민호 담당
     def __init__(self, n_vec, n_priv, hid=128, n_act=2):
         super().__init__()
         self.critic = StudentNet(n_vec=n_vec + n_priv, hid=hid, n_out=1)
@@ -146,9 +171,11 @@ class Agent(nn.Module):
         self.actor_mean = StudentNet(n_vec=n_vec, hid=hid, n_out=n_act)
         self.actor_logstd = nn.Parameter(torch.zeros(1, n_act))
 
+    # get_value 함수는 김민호 담당
     def get_value(self, scan, cvec):
         return self.critic(scan, cvec)
 
+    # get_action_and_value 함수는 김민호 담당
     def get_action_and_value(self, scan, vec, cvec, action=None):
         action_mean = self.actor_mean(scan, vec)
         action_logstd = self.actor_logstd.expand_as(action_mean)
@@ -162,6 +189,7 @@ class Agent(nn.Module):
 PRIV_SCALE = (10.0, 0.4, 3.0, 0.3, 1.0)     # 특권 입력 정규화 (속도, 조향, yaw rate, 슬립, 횡오차)
 
 
+# load_rollout 함수는 김민호 담당 (격자·미끄럼·정지 보상 항목은 최영진 #14)
 def load_rollout(files, args):
     """npz 파일들 → 펼친 텐서 + 파일별 경계. 보상 (틱마다):
     path    : 플래너 경로 진행 − w_lat·경로 횡오차² − w_slow·[v < v_slow] − w_ds·Δ조향² − crash·[충돌·멈춤]
@@ -190,6 +218,19 @@ def load_rollout(files, args):
             slow = pi[:, 2] < args.v_slow
             r -= args.w_lat * pi[:, 3] ** 2 + args.w_slow * slow
             stats["lat2"] += float((pi[:, 3] ** 2).sum()); stats["slow"] += int(slow.sum())
+        if "trk" in d.files and (args.w_trk > 0 or args.w_marg > 0):
+            trk, marg, valid = d["trk"], d["marg"], d["valid"].astype(np.float64)
+            r = r - args.w_trk * valid * np.minimum(trk, 1.0) ** 2
+            r = r - args.w_marg * np.maximum(0.0, args.marg0 - marg) ** 2
+            stats["trk"] = stats.get("trk", 0.0) + float(trk.sum())
+            stats["lowm"] = stats.get("lowm", 0) + int((marg < args.marg0).sum())
+            stats["valid"] = stats.get("valid", 0.0) + float(valid.sum())
+        if args.w_slip > 0:
+            r = r - args.w_slip * np.maximum(0.0, np.abs(d["priv"][:, 3]) - args.slip0) ** 2
+        if args.w_stop > 0:
+            stop = d["priv"][:, 0] < args.v_stop
+            r = r - args.w_stop * stop
+            stats["stop"] = stats.get("stop", 0) + int(stop.sum())
         r[done == 1] -= args.crash
         # CleanRL 규약: dones[t] = obs[t] 가 새 에피소드 첫 관측 (직전 전이에서 끝남)
         dn = np.zeros(n, np.float32)
@@ -202,6 +243,7 @@ def load_rollout(files, args):
             np.concatenate([[d["done"][-1] > 0] for d in D]), lens, stats)
 
 
+# 메인 (PPO 업데이트) 은 김민호 담당 (CleanRL 업데이트 루프 기반, 격자 통계 출력은 최영진 #14)
 if __name__ == "__main__":
     args = parse_args()
     np.random.seed(args.seed)
@@ -214,6 +256,11 @@ if __name__ == "__main__":
     print(f"files {len(files)} ticks {N} crashes {st['crash']} ({st['crash'] / max(N, 1) * 4000:.2f}/100 s) "
           f"progress {st['prog'] / max(N, 1) * 40:.2f} m/s ({args.reward}) "
           f"lat_rms {np.sqrt(st['lat2'] / max(N, 1)):.3f} m slow {st['slow'] / max(N, 1) * 100:.1f}%", flush=True)
+    if "stop" in st:
+        print(f"slow(<{args.v_stop} m/s) ticks {st['stop'] / N * 100:.2f}%", flush=True)
+    if "trk" in st:
+        print(f"grid: track err {st['trk'] / N:.3f} m  margin<{args.marg0} {st['lowm'] / N * 100:.1f}%  "
+              f"planner path valid {st['valid'] / N * 100:.1f}%", flush=True)
 
     # agent: actor 는 student 체크포인트, critic 은 이어서 학습
     ck = torch.load(args.actor, map_location="cpu", weights_only=False)

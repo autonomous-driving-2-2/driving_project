@@ -5,7 +5,7 @@ LEARNED=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$LEARNED"
 export NUMBA_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
 export STUDENT_IMU=ros STUDENT_NPATH=11 STUDENT_VX_NOISE=0.05,0.15
-GPY=${GPY:-/home/misys/venvs/torch_gpu/gpy}              # GPU torch 파이썬 (student 학습, PPO, GPU teacher)
+GPY=${GPY:-python3}                                      # GPU torch 파이썬 (student 학습, PPO, GPU teacher)
 P=${P:-14}                                               # 병렬 작업 수
 TEACHER="--teacher-opt threads=1 w_ds=50 w_prog=20 w_clr=1000 K=1024 over_scale=1.0 over_add=0.0"
 B="--threads 1 --latency 15 5 --start-back 0.5"          # rollout.py 공통 인자

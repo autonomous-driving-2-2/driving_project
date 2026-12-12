@@ -1,12 +1,11 @@
 #!/bin/bash
 # 시뮬레이터 + 장애물 + 상태 머신 + MPPI 플래너 + 컨트롤러를 한 번에 띄운다. Ctrl+C 로 전부 종료.
 # 처음 한 번: bash tools/setup_gtfree_overlay.sh  (GT 없는 측위 overlay, ~/gtfree_ws)
-#   bash run_sim.sh                       # berlin, seed 2026, student = share_student/student_rl_g7_a15.pt (#14 PPO), 플래너 = configs/drive.yaml + checkpoint.pt
-#   CTRL=pp bash run_sim.sh               # 컨트롤러를 C++ PP 로
+#   bash run_sim.sh                       # berlin, seed 2026, student = share_student/student_rl_g7_a15.pt, 플래너 = configs/drive.yaml + checkpoint.pt
 #   MAP=hyhall12 SEED=7 bash run_sim.sh
 #   PLANNER_SET="planner.gap_fill.width=0" bash run_sim.sh   # 틈 메우기 끔
-#   CKPT=~/forza_ws/mppi_base_planner/runs/hp2_ft/ckpt_004000.pt bash run_sim.sh   # 다른 플래너 체크포인트
-#   STUDENT=~/forza_ws/controller/learned/models/student_pr11b_a18.pt bash run_sim.sh   # 이전 student (DAgger)
+#   CKPT=~/forza_ws/mppi_base_planner/runs/<이름>/ckpt_XXXXXX.pt bash run_sim.sh   # 다른 플래너 체크포인트
+#   STUDENT=~/forza_ws/share_student/student_rl_g6_a15.pt bash run_sim.sh   # 다른 student
 #   STU_ARGS="--restart-speed 0" bash run_sim.sh   # student 정지 재출발 규칙 끔
 #   PLANNER_HZ=40 bash run_sim.sh         # 플래너 주기 40 Hz (기본 0 = 학습 주기 20 Hz)
 #   IMU_NOISE=mid bash run_sim.sh         # IMU yaw rate 에 노이즈 (low|mid|high, tools/imu_noise_relay.py) → EKF·student 가 /noisy/imu 사용
@@ -14,7 +13,8 @@
 # 기본 (GT=0): 주행 중 Ground Truth 미사용. ~/gtfree_ws overlay (localization/pf_localization.patch 를
 #   race_stack 원본 대신 복사본에 적용·빌드, tools/setup_gtfree_overlay.sh) 를 올려 위치 = 파티클 필터, 속도 = 구동 명령 + IMU + PF 로 추정 (EKF odom0 = /drive_model/odom).
 W=$(cd "$(dirname "$0")" && pwd)
-MAP=${MAP:-berlin}; SEED=${SEED:-2026}; NOBS=${NOBS:-5}; CTRL=${CTRL:-student}
+cd "$W"                                   # 랩 기록 (race_manager) = $W/race_result/
+MAP=${MAP:-berlin}; SEED=${SEED:-2026}; NOBS=${NOBS:-5}
 STUDENT=${STUDENT:-$W/share_student/student_rl_g7_a15.pt}
 PLANNER_SET=${PLANNER_SET:-}
 STU_ARGS=${STU_ARGS:-}
@@ -65,11 +65,7 @@ ros2 run state_machine state_machine --ros-args -r __node:=state_machine \
 sleep 2
 echo "[4] MPPI 플래너"
 (cd "$W/mppi_base_planner" && exec python3 ros_node.py --map $MAP --samples 0 --rate $PLANNER_HZ ${CKPT:+--checkpoint $CKPT} ${PLANNER_SET:+--set $PLANNER_SET}) > "$LOG/planner.log" 2>&1 &
-if [ "$CTRL" = pp ]; then
-  echo "[5] C++ PP"; ros2 launch controller_cpp controller_launch.xml mode:=PP racecar_version:=NUC2 LU_table:=SIM_linear > "$LOG/controller.log" 2>&1 &
-else
-  echo "[5] student ($STUDENT)"
-  (cd "$W/controller/learned" && exec python3 student_node.py --imu-mode vr --record '' --checkpoint "$STUDENT" $STU_ARGS) > "$LOG/controller.log" 2>&1 &
-fi
+echo "[5] student ($STUDENT)"
+(cd "$W/controller/learned" && exec python3 student_node.py --imu-mode vr --record '' --checkpoint "$STUDENT" $STU_ARGS) > "$LOG/controller.log" 2>&1 &
 echo "로그: $LOG/{sim,race_manager,state_machine,planner,controller}.log   (Ctrl+C 로 전부 종료)"
 tail -n +1 -F "$LOG/planner.log" "$LOG/controller.log"

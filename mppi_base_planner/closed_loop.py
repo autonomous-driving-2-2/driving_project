@@ -29,37 +29,45 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "controller" / "cpp
 from pp_port import CppPPParams, CppPurePursuit  # noqa: E402
 
 
+# make_pp 함수는 김민호 담당
 def make_pp(cfg: dict, world: World) -> CppPurePursuit:
     """설정 cpp_pp 값으로 C++ PP 포트 (맵마다 레이스라인이 달라 맵마다 하나)."""
     return CppPurePursuit(world.raceline, CppPPParams(**cfg.get("cpp_pp", {})))
 
 
+# PlannerEnv 클래스는 김민호 담당
 class PlannerEnv:
     """Gym 한 대 + 최근 명령 기록 + 차 기준 가속도 추정. 제어 주기 0.05 s (물리 0.01 s × 5)."""
 
+    # __init__ 함수는 김민호 담당
     def __init__(self, world: World, seed: int = 0):
         self.w = world
         self.gym = F110GymEnv(world.sim_cfg, seed=seed)
         self.hist: deque = deque(maxlen=world.hist_len)
         self.prev_bv = None
 
+    # set_obstacles 함수는 김민호 담당
     def set_obstacles(self, boxes) -> None:
         self.gym.set_obstacles(boxes)
 
+    # reset 함수는 김민호 담당
     def reset(self, pose, v: float = 0.0, steer: float = 0.0, yaw_rate: float = 0.0) -> None:
         self.gym.reset(pose, v=v, delta=steer, yaw_rate=yaw_rate)
         self.hist.clear()
         self.hist.extend([(v, steer)] * self.w.hist_len)
         self.prev_bv = None
 
+    # step 함수는 김민호 담당
     def step(self, steer: float, speed: float) -> StepInfo:
         self.hist.append((speed, steer))
         return self.gym.step_control(steer, speed)[1]
 
+    # state 함수는 김민호 담당
     def state(self) -> np.ndarray:
         """[x, y, δ, v, ψ, r, β] (gym 참 상태)."""
         return self.gym.true_state()
 
+    # observe 함수는 김민호 담당
     def observe(self) -> dict:
         x = self.state()
         v, wz, beta = x[3], x[5], x[6]
@@ -72,12 +80,14 @@ class PlannerEnv:
                               v0=float(v), state=x)
 
 
+# _reset_all 함수는 김민호 담당
 def _reset_all(pp, planner) -> None:
     """차를 옮긴 뒤 PP 내부 상태 (직전 조향, 가속도 기록, 웨이포인트) 와 묶음 선택 기억 초기화."""
     pp.reset()
     planner.reset()
 
 
+# act 함수는 김민호 담당
 def act(planner: Planner, pp: CppPurePursuit, obs: dict, offset: float):
     """동기식 한 스텝: 계획 → 웨이포인트 (못 만들면 직전 것) → PP."""
     xy, v = planner.plan(obs)
@@ -91,6 +101,7 @@ def act(planner: Planner, pp: CppPurePursuit, obs: dict, offset: float):
     return steer, speed, xy, v
 
 
+# TimedStep 클래스는 김민호 담당
 class TimedStep:
     """ROS 타이밍 흉내. timing: mean, std (경로 지연 ms), pp_period (ms), jitter (틱 간격 log-정규 σ), act_delay (ms).
 
@@ -99,6 +110,7 @@ class TimedStep:
     ctrl 훅: bind(step, seed), reset(), tick(step) → (조향, 속도). 활성 경로가 생긴 뒤에만 부른다.
     """
 
+    # __init__ 함수는 김민호 담당
     def __init__(self, env: PlannerEnv, pp: CppPurePursuit, timing: dict, seed: int, ctrl=None):
         self.env, self.pp, self.T, self.ctrl = env, pp, timing, ctrl
         self.phys_ms = 1e3 * env.w.sim_cfg.sim.physics_dt
@@ -107,12 +119,14 @@ class TimedStep:
             ctrl.bind(self, seed)
         self.reset()
 
+    # reset 함수는 김민호 담당
     def reset(self):
         self.active, self.cmd, self.t, self.next_pp, self.prev_v = None, (0.0, 0.0), 0.0, 0.0, None
         self.last_tick, self.dt_tick, self.pend, self.applied = None, None, [], None
         if self.ctrl is not None:
             self.ctrl.reset()
 
+    # _pp_obs 함수는 김민호 담당
     def _pp_obs(self):
         x = self.env.state()
         v = float(x[3]) * np.cos(float(x[6]))
@@ -120,6 +134,7 @@ class TimedStep:
         self.prev_v = v
         return {"state": x, "vel": np.array([v, 0.0]), "acc": np.array([a, 0.0])}
 
+    # _tick 함수는 김민호 담당
     def _tick(self, tk: float):
         T = self.T
         last = tk - T["pp_period"] if self.last_tick is None else self.last_tick
@@ -134,6 +149,7 @@ class TimedStep:
         self.next_pp += T["pp_period"] * (float(np.clip(np.exp(self.rng.normal(-0.5 * jit * jit, jit)), 0.4, 2.4))
                                           if jit > 0 else 1.0)
 
+    # step 함수는 김민호 담당
     def step(self, xy, v, obs) -> StepInfo:
         st = obs["state"]
         try:
@@ -167,17 +183,20 @@ class TimedStep:
 
 
 # ------------------------------------------------------------------------------ 랩 기록
+# LapRecord 클래스는 김민호 담당
 @dataclass
 class LapRecord:
     lap: int
     time: float
     events: list = field(default_factory=list)    # {kind, t, x, y, s}
 
+    # clean 함수는 김민호 담당
     @property
     def clean(self) -> bool:
         return not self.events
 
 
+# summarize 함수는 김민호 담당
 def summarize(laps: list[LapRecord], latencies_ms: list[float]) -> dict:
     clean = [l.time for l in laps if l.clean]
     ev = [e for l in laps for e in l.events]
@@ -196,6 +215,7 @@ def summarize(laps: list[LapRecord], latencies_ms: list[float]) -> dict:
     }
 
 
+# summary_line 함수는 김민호 담당
 def summary_line(results: list[dict]) -> dict:
     laps = sum(r["laps"] for r in results)
     n_clean = sum(round(r["success_rate"] * r["laps"]) for r in results)
@@ -208,6 +228,7 @@ def summary_line(results: list[dict]) -> dict:
             "latency_ms": round(float(np.mean([r["latency_ms_mean"] for r in results])), 2)}
 
 
+# recovery_index 함수는 김민호 담당
 def recovery_index(rl, xy, boxes: list, count: int, ahead_m: float) -> int:
     """ahead_m 앞부터, 0.8 m 구간에 장애물이 없는 첫 레이스라인 인덱스."""
     i0 = int(rl.nearest_index(torch.tensor(xy, dtype=torch.float32)))
@@ -223,20 +244,25 @@ def recovery_index(rl, xy, boxes: list, count: int, ahead_m: float) -> int:
     return (i0 + step0) % rl.n
 
 
+# _NoObstacles 클래스는 김민호 담당
 class _NoObstacles:
+    # _Layout 클래스는 김민호 담당
     class _Layout:
         boxes: list = []
 
+    # sample 함수는 김민호 담당
     def sample(self):
         return self._Layout()
 
 
 # ---------------------------------------------------------------------------------- 평가
+# evaluate 함수는 김민호 담당 (start_pose 첫 랩 처리는 최영진 #14)
 def evaluate(world: World, planner: Planner, pp: CppPurePursuit, seed: int, laps: int = 10, count: int = 9,
              timing: dict | None = None, ctrl=None, max_lap_time: float = 60.0, start_back: float = 1.5,
-             mu_scale: float = 1.0, mu_rand=None, verbose: bool = False) -> dict:
+             mu_scale: float = 1.0, mu_rand=None, start_pose=None, verbose: bool = False) -> dict:
     """seed 하나로 laps 랩. count = 랩마다 장애물 수, timing = ROS 타이밍 흉내 (None = 동기식),
-    ctrl = TimedStep 컨트롤러 훅, start_back = 출발·랩 경계가 출발선 몇 m 뒤, mu_* = gym 노면 마찰 배율."""
+    ctrl = TimedStep 컨트롤러 훅, start_back = 출발·랩 경계가 출발선 몇 m 뒤, mu_* = gym 노면 마찰 배율,
+    start_pose = 첫 출발 자세 (x, y, ψ) (ROS sim 처럼 맵 원점 정지 출발; None = 출발선 start_back m 뒤)."""
     rl, dt = world.raceline, world.dt
     env = PlannerEnv(world, seed=seed)
     mu = mu_scale * (float(np.random.default_rng(seed + 4242).uniform(*mu_rand)) if mu_rand is not None else 1.0)
@@ -247,6 +273,8 @@ def evaluate(world: World, planner: Planner, pp: CppPurePursuit, seed: int, laps
     planner.gen.manual_seed(seed)
     start = rl.interpolate(torch.tensor([rl.length - start_back]))
     pose = (float(start["x"]), float(start["y"]), float(start["psi"]))
+    if start_pose is not None:
+        pose = tuple(float(v) for v in start_pose)
     layout = sampler.sample()
     env.set_obstacles(layout.boxes)
     env.reset(pose)
@@ -256,6 +284,8 @@ def evaluate(world: World, planner: Planner, pp: CppPurePursuit, seed: int, laps
     records, latencies, lap_events, traj = [], [], [], []
     lap_t, progress, slow_t, t = 0.0, 0.0, 0.0, 0.0
     prev_s = float(rl.frenet(torch.tensor(pose[:2], dtype=torch.float32))[0])
+    if start_pose is not None:     # ROS 처럼 장애물은 출발선 (s = 0) 을 지날 때만 다시 놓임 → 첫 랩 = 출발선까지 + 한 바퀴
+        progress = prev_s - rl.length
     while len(records) < laps:
         obs = env.observe()
         t0 = time.perf_counter()
@@ -310,6 +340,7 @@ def evaluate(world: World, planner: Planner, pp: CppPurePursuit, seed: int, laps
     return res
 
 
+# collect 함수는 김민호 담당
 def collect(world: World, planner: Planner, pp: CppPurePursuit, n: int, seed: int, stride: int = 4,
             episode_steps: int = 300, count: int = 9, speed_range=(0.0, 6.0)):
     """지금 플래너로 Gym 을 몰며 stride 스텝마다 관측 저장 (학습 풀 갱신). 충돌·episode_steps 면

@@ -38,19 +38,23 @@ from planner import load_planner, path_to_waypoints
 HERE = Path(__file__).resolve().parent
 
 
+# yaw_of 함수는 김민호 담당
 def yaw_of(q) -> float:
     return math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
 
 
+# rgba 함수는 김민호 담당
 def rgba(r, g, b, a=1.0):
     return ColorRGBA(r=float(r), g=float(g), b=float(b), a=float(a))
 
 
+# speed_color 함수는 김민호 담당
 def speed_color(v, vmax=9.0):
     t = min(max(v / vmax, 0.0), 1.0)          # 파랑 (느림) → 초록 → 노랑 (빠름)
     return rgba(min(1.0, 2 * t), min(1.0, 0.4 + t), max(0.0, 1.0 - 2 * t))
 
 
+# to_msg 함수는 최영진 담당 (#7 local_waypoints 의 WpntArray 부분을 김민호가 옮김)
 def to_msg(wp: np.ndarray, stamp):
     """path_to_waypoints 결과 (N, 8) → WpntArray."""
     from f110_msgs.msg import Wpnt, WpntArray
@@ -65,7 +69,9 @@ def to_msg(wp: np.ndarray, stamp):
     return out
 
 
+# MppiPlannerNode 클래스는 김민호 담당
 class MppiPlannerNode:
+    # __init__ 함수는 김민호 담당
     def __init__(self, node, a):
         from f110_msgs.msg import WpntArray
 
@@ -98,22 +104,27 @@ class MppiPlannerNode:
         node.create_timer(self.period, self.tick)
 
     # ------------------------------------------------------------ callbacks
+    # on_scan 함수는 김민호 담당
     def on_scan(self, m: LaserScan):
         self.scan = np.asarray(m.ranges, dtype=np.float64)
         self.scan_frame = m.header.frame_id or "laser"
 
+    # on_pose 함수는 김민호 담당
     def on_pose(self, m: PoseStamped):
         p = m.pose
         self.pose = (p.position.x, p.position.y, yaw_of(p.orientation))
 
+    # on_odom 함수는 김민호 담당
     def on_odom(self, m: Odometry):
         t = m.twist.twist
         self.odom = (t.linear.x, t.linear.y, t.angular.z)
 
+    # on_drive 함수는 최영진 담당 (#7)
     def on_drive(self, m: AckermannDriveStamped):
         self.last_command = (m.drive.speed, m.drive.steering_angle)
 
     # ----------------------------------------------------------------- tick
+    # tick 함수는 김민호 담당
     def tick(self):
         if self.scan is None or self.pose is None or self.odom is None:
             return
@@ -148,12 +159,14 @@ class MppiPlannerNode:
                                         f"latency {np.mean(self.lat_ms):.1f} ms")
 
     # ---------------------------------------------------------------- markers
+    # marker 함수는 김민호 담당
     def marker(self, mtype, ns, stamp):
         mk = Marker(type=mtype, ns=ns, id=0, action=Marker.ADD)
         mk.header.frame_id, mk.header.stamp = self.scan_frame, stamp
         mk.pose.orientation.w = 1.0
         return mk
 
+    # lines 함수는 김민호 담당
     def lines(self, mk, paths, colors, z):
         """라이다 기준 경로들 (차 원점부터 꺾은선) → LINE_LIST."""
         for pts, c in zip(paths, colors):
@@ -162,6 +175,7 @@ class MppiPlannerNode:
                 mk.points += [Point(x=float(p0[0]), y=float(p0[1]), z=z), Point(x=float(p1[0]), y=float(p1[1]), z=z)]
                 mk.colors += [c, c]
 
+    # publish_markers 함수는 김민호 담당
     def publish_markers(self, path_xy, path_v):
         """보라 = 가중치 상위 샘플 (진할수록 큼), 노랑 = 직전 묶음 유지 후보, 회색 = 다른 묶음, 굵은 선 = 최종 경로 (속도 색)."""
         stamp = self.node.get_clock().now().to_msg()
@@ -192,6 +206,7 @@ class MppiPlannerNode:
         self.mk_pub.publish(arr)
 
 
+# main 함수는 김민호 담당
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", nargs="+", default=[str(HERE / "configs/drive.yaml")])

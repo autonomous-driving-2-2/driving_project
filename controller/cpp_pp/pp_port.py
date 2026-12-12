@@ -1,4 +1,5 @@
-"""race_stack C++ PP (controller_cpp/src/pp.cpp + cpp_pp.patch) 를 gym 평가·학습용으로 옮긴 것.
+"""race_stack C++ PP (controller_cpp/src/pp.cpp + controller/cpp_pp/cpp_pp.patch) 를 gym 평가·학습용으로 옮긴 것.
+원본: race_stack controller_cpp (Apache-2.0), PP 수정 = cpp_pp.patch (#7_connect_cpp_pp). 이 파일은 그 계산을 Python 으로 다시 쓴 것.
 
 PP_Controller::main_loop 의 GB_TRACK 경로만. 웨이포인트는 플래너 노드가 /local_waypoints 로 내는 것과 같은 값
 (planner.path_to_waypoints). 파라미터 기본값 = stack_master NUC2 l1_params, 휠베이스 = NUC2 sim lf + lr.
