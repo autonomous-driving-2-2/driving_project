@@ -1,0 +1,41 @@
+# Gym 시뮬레이터 설정 (Step-MPPI 구현에서 쓰던 값 그대로). 맵은 World(map_name) 로 바꾼다.
+paths:
+  race_stack: /home/misys/forza_ws/race_stack
+  map_name: hyhall12
+  waypoints_file: global_waypoints.json
+  raceline_key: global_traj_wpnts_iqp      # 레이스라인
+  race_manager_params: utilities/nodes/race_manager/config/race_manager_params.yaml   # race_stack 기준
+
+sim:
+  physics_dt: 0.01        # Gym 물리 주기
+  control_dt: 0.05        # 플래너 주기 (물리 5 스텝)
+  integrator: RK4
+  num_beams: 1080
+  fov: 4.7                # rad
+  lidar_offset: 0.27      # 라이다 = CoG 에서 헤딩 방향 0.27 m 앞
+
+lidar:                    # 플래너 입력: 앞쪽 720 빔 (180..899) 을 8 개씩 min-pool → 90 빔
+  first_beam: 180
+  last_beam: 900
+  beams: 90
+  max_range: 30.0
+
+vehicle:                  # F110Env 기본값과 같음
+  mu: 1.0489
+  C_Sf: 4.718
+  C_Sr: 5.4562
+  lf: 0.15875
+  lr: 0.17145
+  h: 0.074
+  m: 3.74
+  I: 0.04712
+  s_min: -0.4189
+  s_max: 0.4189
+  sv_min: -3.2
+  sv_max: 3.2
+  v_switch: 7.319
+  a_max: 9.51
+  v_min: -5.0
+  v_max: 20.0
+  width: 0.31
+  length: 0.58

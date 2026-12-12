@@ -1,0 +1,3 @@
+method: legacy
+base: smooth
+include_mean: true

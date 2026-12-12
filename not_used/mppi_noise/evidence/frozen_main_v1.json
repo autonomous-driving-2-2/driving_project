@@ -1,0 +1,2223 @@
+[
+  {
+    "config": {
+      "method": "baseline",
+      "K": 256,
+      "cutoff": 0.2,
+      "basis": 4,
+      "gap": true,
+      "profile": "main",
+      "base": "smooth"
+    },
+    "seed": 30103,
+    "requested_obstacles": 9,
+    "actual_obstacles_per_lap": [
+      9
+    ],
+    "sampling_config": "smooth",
+    "fingerprints": {
+      "benchmark.py": "97fe486a735a9dba17eb266a47a6dcad8fcfe0778c852041230248dc8b8fc16f",
+      "native_controller.py": "4ae68baacbe8ae75ee3f3730b74544e9183ae60255ee41cbcff774222ac85cd4",
+      "native_pp.cpp": "02042f25e7f72f1ec79ec4ee1ef81e90b54a2d57db4ae4edbba22eaed8c9ac2f",
+      "release/mppi_planner/checkpoint.pt": "2375ecdf6a59665d32c61ae5d78a3c9d6c9ccb1c7ff19ee6b5b4ce71f8160db7",
+      "release/mppi_planner/config.yaml": "2584a71f7876b175c074278ed9e5054177eef56bc65a44b237b1f6dbedb7e959",
+      "native/libteam_pp.so": "9fa6e0314c6c90b4a21061f8031248cdf8c1c865da6c983fd70283d6b7864244",
+      "native/stack_master/config/NUC2/l1_params.yaml": "115e3fdef3ce2b6476e834ecd7135978019232e3ae15078d1f789cf0eda3011d",
+      "release/mppi_planner/mppi_sampling.py": "633cb242952efc7e5db4ef207a6afa859168b1d7cf9fee2695638030cb881900",
+      "release/mppi_planner/model.py": "eb98258dba962a8da98f21dce40b637b51e70c94da3ebfed4d88a5395e235646",
+      "release/mppi_planner/ros_node.py": "08648c15cfa17ac80ad18af3dbbbf43f6dc0fabd63ba46afec68ba22b8290c37",
+      "release/mppi_planner/gap_select.py": "ddb4c7c286d7754a4c0329ff62b852399393e8b6625a2ff1376c47c6002dcd0c",
+      "release/mppi_planner/pure_pursuit.py": "88d052a177a2f31c72cbd7175704a094d790e7e4e5e2c386d977ffd909f9373a",
+      "release/mppi_planner/planner.py": "80890cf543272ccace956ca464527e5ebaff2d2eb7524699f9354d491561d902",
+      "release/mppi_planner/environment.py": "78c00a566fb2e88988ecec1b899c8a71ab9c0a4721ddc4a6197864e8d7d6b5fb",
+      "release/mppi_noise/proximal.py": "0c85ab92883482f68ed8ee1c85aad8b13eb4fe1f7d326f18f8c7a7347ab41207",
+      "release/mppi_noise/sampling.py": "3f605965d4948d485390f5d9dd022fa3c3b79e07b0ea776375fbc94d7c12fa1f",
+      "release/mppi_noise/projection.py": "c3f934f20158d379cdc6756eee45b2611021048ff0a7fd632e2397f69bbab8f4",
+      "release/mppi_noise/__init__.py": "b4cc98c51cd583523ccd8a246b988a6124ef346dce0561b52b85c3425abf7cfe",
+      "release/mppi_noise/quasi.py": "dfcccfa703f6d3927c256b1ad2ce775c3a277fc40fb8a7cbcd47f5e55d9a1d95",
+      "release/mppi_noise/controller_cost.py": "4818eec6870696f11575587121ba6bf442239308610b3041f0f5cb488f0be17c"
+    },
+    "effective_cost": {
+      "lambda": 1.0,
+      "features": [
+        "raceline_lat",
+        "raceline_speed",
+        "collision",
+        "curvature",
+        "lat_accel",
+        "long_accel",
+        "smooth_theta",
+        "smooth_v",
+        "speed_reward"
+      ],
+      "weights": [
+        1.0,
+        1.0,
+        1.0,
+        5.0,
+        1.0,
+        1.0,
+        0.5,
+        0.20000000298023224,
+        2.0
+      ],
+      "bubble_radius": 0.2,
+      "collision_margin": 0.35,
+      "a_lat_max": 10.0,
+      "sigma_min_squared": [
+        0.0625,
+        0.25
+      ]
+    },
+    "lap_target": 20,
+    "completed_laps": 0,
+    "termination": "contact_wall",
+    "elapsed_sim_s": 8.08,
+    "lap_times_s": [],
+    "best_lap_s": null,
+    "mean_lap_s": null,
+    "mean_speed_mps": 1.4577851864444333,
+    "travel_m": 11.802344898217111,
+    "steer_rms_rad": 0.17909223139363842,
+    "steer_rate_rms_rad_s": 2.119909190891631,
+    "steer_rate_p95_rad_s": 4.490725441825348,
+    "steer_total_variation_per_m": 0.7695620814312811,
+    "global_raceline_offset_rms_m": 0.7509016196687379,
+    "path_max_curvature_p50_p95": [
+      3.0400733738900034,
+      5.772458339687522
+    ],
+    "planned_speed_mean_mps": 3.7257724728113337,
+    "planning_ms": {
+      "p50": 7.908243999999343,
+      "p95": 10.989542299994424,
+      "max": 61.27821799999822
+    },
+    "cpp_ms_p95": 0.10817160000158305,
+    "ess_mean": 2.33171237250905,
+    "ess_normalized_mean": 0.009108251455113476,
+    "cost_constraint_pass_fraction": 0.014564043209876544,
+    "trace_columns": [
+      "t",
+      "x",
+      "y",
+      "vx",
+      "target_speed",
+      "steer",
+      "lateral",
+      "lap",
+      "actual_steer"
+    ],
+    "wall_s": 2.139164567999998,
+    "scope": "Frozen main p60 + actual compiled main C++ PP patch; deterministic GT-input diagnostic, no ROS transport; first contact terminates; not official scoring."
+  },
+  {
+    "config": {
+      "method": "lp",
+      "K": 256,
+      "cutoff": 0.2,
+      "basis": 4,
+      "gap": true,
+      "profile": "main",
+      "base": "smooth"
+    },
+    "seed": 30103,
+    "requested_obstacles": 9,
+    "actual_obstacles_per_lap": [
+      9
+    ],
+    "sampling_config": {
+      "method": "spatial_lp",
+      "base": "smooth",
+      "cutoff": 0.2,
+      "basis": 4,
+      "length": 1.5
+    },
+    "fingerprints": {
+      "benchmark.py": "97fe486a735a9dba17eb266a47a6dcad8fcfe0778c852041230248dc8b8fc16f",
+      "native_controller.py": "4ae68baacbe8ae75ee3f3730b74544e9183ae60255ee41cbcff774222ac85cd4",
+      "native_pp.cpp": "02042f25e7f72f1ec79ec4ee1ef81e90b54a2d57db4ae4edbba22eaed8c9ac2f",
+      "release/mppi_planner/checkpoint.pt": "2375ecdf6a59665d32c61ae5d78a3c9d6c9ccb1c7ff19ee6b5b4ce71f8160db7",
+      "release/mppi_planner/config.yaml": "2584a71f7876b175c074278ed9e5054177eef56bc65a44b237b1f6dbedb7e959",
+      "native/libteam_pp.so": "9fa6e0314c6c90b4a21061f8031248cdf8c1c865da6c983fd70283d6b7864244",
+      "native/stack_master/config/NUC2/l1_params.yaml": "115e3fdef3ce2b6476e834ecd7135978019232e3ae15078d1f789cf0eda3011d",
+      "release/mppi_planner/mppi_sampling.py": "633cb242952efc7e5db4ef207a6afa859168b1d7cf9fee2695638030cb881900",
+      "release/mppi_planner/model.py": "eb98258dba962a8da98f21dce40b637b51e70c94da3ebfed4d88a5395e235646",
+      "release/mppi_planner/ros_node.py": "08648c15cfa17ac80ad18af3dbbbf43f6dc0fabd63ba46afec68ba22b8290c37",
+      "release/mppi_planner/gap_select.py": "ddb4c7c286d7754a4c0329ff62b852399393e8b6625a2ff1376c47c6002dcd0c",
+      "release/mppi_planner/pure_pursuit.py": "88d052a177a2f31c72cbd7175704a094d790e7e4e5e2c386d977ffd909f9373a",
+      "release/mppi_planner/planner.py": "80890cf543272ccace956ca464527e5ebaff2d2eb7524699f9354d491561d902",
+      "release/mppi_planner/environment.py": "78c00a566fb2e88988ecec1b899c8a71ab9c0a4721ddc4a6197864e8d7d6b5fb",
+      "release/mppi_noise/proximal.py": "0c85ab92883482f68ed8ee1c85aad8b13eb4fe1f7d326f18f8c7a7347ab41207",
+      "release/mppi_noise/sampling.py": "3f605965d4948d485390f5d9dd022fa3c3b79e07b0ea776375fbc94d7c12fa1f",
+      "release/mppi_noise/projection.py": "c3f934f20158d379cdc6756eee45b2611021048ff0a7fd632e2397f69bbab8f4",
+      "release/mppi_noise/__init__.py": "b4cc98c51cd583523ccd8a246b988a6124ef346dce0561b52b85c3425abf7cfe",
+      "release/mppi_noise/quasi.py": "dfcccfa703f6d3927c256b1ad2ce775c3a277fc40fb8a7cbcd47f5e55d9a1d95",
+      "release/mppi_noise/controller_cost.py": "4818eec6870696f11575587121ba6bf442239308610b3041f0f5cb488f0be17c"
+    },
+    "effective_cost": {
+      "lambda": 1.0,
+      "features": [
+        "raceline_lat",
+        "raceline_speed",
+        "collision",
+        "curvature",
+        "lat_accel",
+        "long_accel",
+        "smooth_theta",
+        "smooth_v",
+        "speed_reward"
+      ],
+      "weights": [
+        1.0,
+        1.0,
+        1.0,
+        5.0,
+        1.0,
+        1.0,
+        0.5,
+        0.20000000298023224,
+        2.0
+      ],
+      "bubble_radius": 0.2,
+      "collision_margin": 0.35,
+      "a_lat_max": 10.0,
+      "sigma_min_squared": [
+        0.0625,
+        0.25
+      ]
+    },
+    "lap_target": 20,
+    "completed_laps": 0,
+    "termination": "contact_wall",
+    "elapsed_sim_s": 18.34,
+    "lap_times_s": [],
+    "best_lap_s": null,
+    "mean_lap_s": null,
+    "mean_speed_mps": 1.6043228430210494,
+    "travel_m": 29.44262421984122,
+    "steer_rms_rad": 0.16973674509363146,
+    "steer_rate_rms_rad_s": 1.9977934142118283,
+    "steer_rate_p95_rad_s": 4.47659205165682,
+    "steer_total_variation_per_m": 0.6415883126233067,
+    "global_raceline_offset_rms_m": 0.7750840725834458,
+    "path_max_curvature_p50_p95": [
+      2.7087206646049227,
+      5.083957100688898
+    ],
+    "planned_speed_mean_mps": 3.8185254673217233,
+    "planning_ms": {
+      "p50": 7.6387040000014395,
+      "p95": 11.138824999995476,
+      "max": 19.522014000003196
+    },
+    "cpp_ms_p95": 0.1007113499987611,
+    "ess_mean": 2.3554421029883446,
+    "ess_normalized_mean": 0.009200945714798221,
+    "cost_constraint_pass_fraction": 0.01963768732970027,
+    "trace_columns": [
+      "t",
+      "x",
+      "y",
+      "vx",
+      "target_speed",
+      "steer",
+      "lateral",
+      "lap",
+      "actual_steer"
+    ],
+    "wall_s": 4.363125472999997,
+    "scope": "Frozen main p60 + actual compiled main C++ PP patch; deterministic GT-input diagnostic, no ROS transport; first contact terminates; not official scoring."
+  },
+  {
+    "config": {
+      "method": "laguerre",
+      "K": 256,
+      "cutoff": 0.2,
+      "basis": 4,
+      "gap": true,
+      "profile": "main",
+      "base": "smooth"
+    },
+    "seed": 30103,
+    "requested_obstacles": 9,
+    "actual_obstacles_per_lap": [
+      9
+    ],
+    "sampling_config": {
+      "method": "spatial_laguerre",
+      "base": "smooth",
+      "cutoff": 0.2,
+      "basis": 4,
+      "length": 1.5
+    },
+    "fingerprints": {
+      "benchmark.py": "97fe486a735a9dba17eb266a47a6dcad8fcfe0778c852041230248dc8b8fc16f",
+      "native_controller.py": "4ae68baacbe8ae75ee3f3730b74544e9183ae60255ee41cbcff774222ac85cd4",
+      "native_pp.cpp": "02042f25e7f72f1ec79ec4ee1ef81e90b54a2d57db4ae4edbba22eaed8c9ac2f",
+      "release/mppi_planner/checkpoint.pt": "2375ecdf6a59665d32c61ae5d78a3c9d6c9ccb1c7ff19ee6b5b4ce71f8160db7",
+      "release/mppi_planner/config.yaml": "2584a71f7876b175c074278ed9e5054177eef56bc65a44b237b1f6dbedb7e959",
+      "native/libteam_pp.so": "9fa6e0314c6c90b4a21061f8031248cdf8c1c865da6c983fd70283d6b7864244",
+      "native/stack_master/config/NUC2/l1_params.yaml": "115e3fdef3ce2b6476e834ecd7135978019232e3ae15078d1f789cf0eda3011d",
+      "release/mppi_planner/mppi_sampling.py": "633cb242952efc7e5db4ef207a6afa859168b1d7cf9fee2695638030cb881900",
+      "release/mppi_planner/model.py": "eb98258dba962a8da98f21dce40b637b51e70c94da3ebfed4d88a5395e235646",
+      "release/mppi_planner/ros_node.py": "08648c15cfa17ac80ad18af3dbbbf43f6dc0fabd63ba46afec68ba22b8290c37",
+      "release/mppi_planner/gap_select.py": "ddb4c7c286d7754a4c0329ff62b852399393e8b6625a2ff1376c47c6002dcd0c",
+      "release/mppi_planner/pure_pursuit.py": "88d052a177a2f31c72cbd7175704a094d790e7e4e5e2c386d977ffd909f9373a",
+      "release/mppi_planner/planner.py": "80890cf543272ccace956ca464527e5ebaff2d2eb7524699f9354d491561d902",
+      "release/mppi_planner/environment.py": "78c00a566fb2e88988ecec1b899c8a71ab9c0a4721ddc4a6197864e8d7d6b5fb",
+      "release/mppi_noise/proximal.py": "0c85ab92883482f68ed8ee1c85aad8b13eb4fe1f7d326f18f8c7a7347ab41207",
+      "release/mppi_noise/sampling.py": "3f605965d4948d485390f5d9dd022fa3c3b79e07b0ea776375fbc94d7c12fa1f",
+      "release/mppi_noise/projection.py": "c3f934f20158d379cdc6756eee45b2611021048ff0a7fd632e2397f69bbab8f4",
+      "release/mppi_noise/__init__.py": "b4cc98c51cd583523ccd8a246b988a6124ef346dce0561b52b85c3425abf7cfe",
+      "release/mppi_noise/quasi.py": "dfcccfa703f6d3927c256b1ad2ce775c3a277fc40fb8a7cbcd47f5e55d9a1d95",
+      "release/mppi_noise/controller_cost.py": "4818eec6870696f11575587121ba6bf442239308610b3041f0f5cb488f0be17c"
+    },
+    "effective_cost": {
+      "lambda": 1.0,
+      "features": [
+        "raceline_lat",
+        "raceline_speed",
+        "collision",
+        "curvature",
+        "lat_accel",
+        "long_accel",
+        "smooth_theta",
+        "smooth_v",
+        "speed_reward"
+      ],
+      "weights": [
+        1.0,
+        1.0,
+        1.0,
+        5.0,
+        1.0,
+        1.0,
+        0.5,
+        0.20000000298023224,
+        2.0
+      ],
+      "bubble_radius": 0.2,
+      "collision_margin": 0.35,
+      "a_lat_max": 10.0,
+      "sigma_min_squared": [
+        0.0625,
+        0.25
+      ]
+    },
+    "lap_target": 20,
+    "completed_laps": 0,
+    "termination": "contact_wall",
+    "elapsed_sim_s": 18.14,
+    "lap_times_s": [],
+    "best_lap_s": null,
+    "mean_lap_s": null,
+    "mean_speed_mps": 1.6081307324748164,
+    "travel_m": 29.197160294295973,
+    "steer_rms_rad": 0.16749721708169757,
+    "steer_rate_rms_rad_s": 1.710223171602304,
+    "steer_rate_p95_rad_s": 3.791514129211956,
+    "steer_total_variation_per_m": 0.5324465361132913,
+    "global_raceline_offset_rms_m": 0.7657353308173871,
+    "path_max_curvature_p50_p95": [
+      2.7076581559299058,
+      5.152800229562354
+    ],
+    "planned_speed_mean_mps": 3.8891578295342524,
+    "planning_ms": {
+      "p50": 6.4559759999980315,
+      "p95": 8.668155400000188,
+      "max": 14.17687800000067
+    },
+    "cpp_ms_p95": 0.08497224999892694,
+    "ess_mean": 3.5307999609587277,
+    "ess_normalized_mean": 0.01379218734749503,
+    "cost_constraint_pass_fraction": 0.0657821108815427,
+    "trace_columns": [
+      "t",
+      "x",
+      "y",
+      "vx",
+      "target_speed",
+      "steer",
+      "lateral",
+      "lap",
+      "actual_steer"
+    ],
+    "wall_s": 3.7004571659999996,
+    "scope": "Frozen main p60 + actual compiled main C++ PP patch; deterministic GT-input diagnostic, no ROS transport; first contact terminates; not official scoring."
+  },
+  {
+    "config": {
+      "method": "controller_prox_warp",
+      "K": 256,
+      "cutoff": 0.2,
+      "basis": 4,
+      "gap": true,
+      "profile": "main",
+      "base": "smooth"
+    },
+    "seed": 30103,
+    "requested_obstacles": 9,
+    "actual_obstacles_per_lap": [
+      9,
+      8,
+      8
+    ],
+    "sampling_config": {
+      "method": "legacy",
+      "base": "smooth",
+      "cost_geometry": "cpp",
+      "include_mean": true,
+      "prior_mode": "proximal",
+      "prior_weight": 0.02,
+      "carry": true,
+      "reproject_group_hold": true
+    },
+    "fingerprints": {
+      "benchmark.py": "97fe486a735a9dba17eb266a47a6dcad8fcfe0778c852041230248dc8b8fc16f",
+      "native_controller.py": "4ae68baacbe8ae75ee3f3730b74544e9183ae60255ee41cbcff774222ac85cd4",
+      "native_pp.cpp": "02042f25e7f72f1ec79ec4ee1ef81e90b54a2d57db4ae4edbba22eaed8c9ac2f",
+      "release/mppi_planner/checkpoint.pt": "2375ecdf6a59665d32c61ae5d78a3c9d6c9ccb1c7ff19ee6b5b4ce71f8160db7",
+      "release/mppi_planner/config.yaml": "2584a71f7876b175c074278ed9e5054177eef56bc65a44b237b1f6dbedb7e959",
+      "native/libteam_pp.so": "9fa6e0314c6c90b4a21061f8031248cdf8c1c865da6c983fd70283d6b7864244",
+      "native/stack_master/config/NUC2/l1_params.yaml": "115e3fdef3ce2b6476e834ecd7135978019232e3ae15078d1f789cf0eda3011d",
+      "release/mppi_planner/mppi_sampling.py": "633cb242952efc7e5db4ef207a6afa859168b1d7cf9fee2695638030cb881900",
+      "release/mppi_planner/model.py": "eb98258dba962a8da98f21dce40b637b51e70c94da3ebfed4d88a5395e235646",
+      "release/mppi_planner/ros_node.py": "08648c15cfa17ac80ad18af3dbbbf43f6dc0fabd63ba46afec68ba22b8290c37",
+      "release/mppi_planner/gap_select.py": "ddb4c7c286d7754a4c0329ff62b852399393e8b6625a2ff1376c47c6002dcd0c",
+      "release/mppi_planner/pure_pursuit.py": "88d052a177a2f31c72cbd7175704a094d790e7e4e5e2c386d977ffd909f9373a",
+      "release/mppi_planner/planner.py": "80890cf543272ccace956ca464527e5ebaff2d2eb7524699f9354d491561d902",
+      "release/mppi_planner/environment.py": "78c00a566fb2e88988ecec1b899c8a71ab9c0a4721ddc4a6197864e8d7d6b5fb",
+      "release/mppi_noise/proximal.py": "0c85ab92883482f68ed8ee1c85aad8b13eb4fe1f7d326f18f8c7a7347ab41207",
+      "release/mppi_noise/sampling.py": "3f605965d4948d485390f5d9dd022fa3c3b79e07b0ea776375fbc94d7c12fa1f",
+      "release/mppi_noise/projection.py": "c3f934f20158d379cdc6756eee45b2611021048ff0a7fd632e2397f69bbab8f4",
+      "release/mppi_noise/__init__.py": "b4cc98c51cd583523ccd8a246b988a6124ef346dce0561b52b85c3425abf7cfe",
+      "release/mppi_noise/quasi.py": "dfcccfa703f6d3927c256b1ad2ce775c3a277fc40fb8a7cbcd47f5e55d9a1d95",
+      "release/mppi_noise/controller_cost.py": "4818eec6870696f11575587121ba6bf442239308610b3041f0f5cb488f0be17c"
+    },
+    "effective_cost": {
+      "lambda": 1.0,
+      "features": [
+        "raceline_lat",
+        "raceline_speed",
+        "collision",
+        "curvature",
+        "lat_accel",
+        "long_accel",
+        "smooth_theta",
+        "smooth_v",
+        "speed_reward"
+      ],
+      "weights": [
+        1.0,
+        1.0,
+        1.0,
+        5.0,
+        1.0,
+        1.0,
+        0.5,
+        0.20000000298023224,
+        2.0
+      ],
+      "bubble_radius": 0.2,
+      "collision_margin": 0.35,
+      "a_lat_max": 10.0,
+      "sigma_min_squared": [
+        0.0625,
+        0.25
+      ]
+    },
+    "lap_target": 20,
+    "completed_laps": 2,
+    "termination": "contact_obstacle",
+    "elapsed_sim_s": 35.050000000000004,
+    "lap_times_s": [
+      15.73,
+      16.400000000000002
+    ],
+    "best_lap_s": 15.73,
+    "mean_lap_s": 16.065,
+    "mean_speed_mps": 3.0202429773688135,
+    "travel_m": 105.9084072061273,
+    "steer_rms_rad": 0.12975915685864722,
+    "steer_rate_rms_rad_s": 0.7256885477435037,
+    "steer_rate_p95_rad_s": 1.487951502835263,
+    "steer_total_variation_per_m": 0.13223172287879298,
+    "global_raceline_offset_rms_m": 0.4265202780566025,
+    "path_max_curvature_p50_p95": [
+      0.5787137136215297,
+      1.7287385833798583
+    ],
+    "planned_speed_mean_mps": 5.690193288846635,
+    "planning_ms": {
+      "p50": 7.7479439999947886,
+      "p95": 9.992388999997104,
+      "max": 13.856683000000203
+    },
+    "cpp_ms_p95": 0.08245345000474913,
+    "ess_mean": 1.161677282478942,
+    "ess_normalized_mean": 0.0045378018846833675,
+    "cost_constraint_pass_fraction": 0.0038505260342368047,
+    "trace_columns": [
+      "t",
+      "x",
+      "y",
+      "vx",
+      "target_speed",
+      "steer",
+      "lateral",
+      "lap",
+      "actual_steer"
+    ],
+    "wall_s": 8.115851396000004,
+    "scope": "Frozen main p60 + actual compiled main C++ PP patch; deterministic GT-input diagnostic, no ROS transport; first contact terminates; not official scoring."
+  },
+  {
+    "config": {
+      "method": "controller_prox_lp",
+      "K": 256,
+      "cutoff": 0.2,
+      "basis": 4,
+      "gap": true,
+      "profile": "main",
+      "base": "smooth"
+    },
+    "seed": 30103,
+    "requested_obstacles": 9,
+    "actual_obstacles_per_lap": [
+      9,
+      8,
+      8,
+      9
+    ],
+    "sampling_config": {
+      "method": "spatial_lp",
+      "base": "smooth",
+      "cost_geometry": "cpp",
+      "include_mean": true,
+      "prior_mode": "proximal",
+      "prior_weight": 0.02,
+      "carry": true,
+      "reproject_group_hold": true,
+      "cutoff": 0.2,
+      "order": 2,
+      "grid_step": 0.02
+    },
+    "fingerprints": {
+      "benchmark.py": "97fe486a735a9dba17eb266a47a6dcad8fcfe0778c852041230248dc8b8fc16f",
+      "native_controller.py": "4ae68baacbe8ae75ee3f3730b74544e9183ae60255ee41cbcff774222ac85cd4",
+      "native_pp.cpp": "02042f25e7f72f1ec79ec4ee1ef81e90b54a2d57db4ae4edbba22eaed8c9ac2f",
+      "release/mppi_planner/checkpoint.pt": "2375ecdf6a59665d32c61ae5d78a3c9d6c9ccb1c7ff19ee6b5b4ce71f8160db7",
+      "release/mppi_planner/config.yaml": "2584a71f7876b175c074278ed9e5054177eef56bc65a44b237b1f6dbedb7e959",
+      "native/libteam_pp.so": "9fa6e0314c6c90b4a21061f8031248cdf8c1c865da6c983fd70283d6b7864244",
+      "native/stack_master/config/NUC2/l1_params.yaml": "115e3fdef3ce2b6476e834ecd7135978019232e3ae15078d1f789cf0eda3011d",
+      "release/mppi_planner/mppi_sampling.py": "633cb242952efc7e5db4ef207a6afa859168b1d7cf9fee2695638030cb881900",
+      "release/mppi_planner/model.py": "eb98258dba962a8da98f21dce40b637b51e70c94da3ebfed4d88a5395e235646",
+      "release/mppi_planner/ros_node.py": "08648c15cfa17ac80ad18af3dbbbf43f6dc0fabd63ba46afec68ba22b8290c37",
+      "release/mppi_planner/gap_select.py": "ddb4c7c286d7754a4c0329ff62b852399393e8b6625a2ff1376c47c6002dcd0c",
+      "release/mppi_planner/pure_pursuit.py": "88d052a177a2f31c72cbd7175704a094d790e7e4e5e2c386d977ffd909f9373a",
+      "release/mppi_planner/planner.py": "80890cf543272ccace956ca464527e5ebaff2d2eb7524699f9354d491561d902",
+      "release/mppi_planner/environment.py": "78c00a566fb2e88988ecec1b899c8a71ab9c0a4721ddc4a6197864e8d7d6b5fb",
+      "release/mppi_noise/proximal.py": "0c85ab92883482f68ed8ee1c85aad8b13eb4fe1f7d326f18f8c7a7347ab41207",
+      "release/mppi_noise/sampling.py": "3f605965d4948d485390f5d9dd022fa3c3b79e07b0ea776375fbc94d7c12fa1f",
+      "release/mppi_noise/projection.py": "c3f934f20158d379cdc6756eee45b2611021048ff0a7fd632e2397f69bbab8f4",
+      "release/mppi_noise/__init__.py": "b4cc98c51cd583523ccd8a246b988a6124ef346dce0561b52b85c3425abf7cfe",
+      "release/mppi_noise/quasi.py": "dfcccfa703f6d3927c256b1ad2ce775c3a277fc40fb8a7cbcd47f5e55d9a1d95",
+      "release/mppi_noise/controller_cost.py": "4818eec6870696f11575587121ba6bf442239308610b3041f0f5cb488f0be17c"
+    },
+    "effective_cost": {
+      "lambda": 1.0,
+      "features": [
+        "raceline_lat",
+        "raceline_speed",
+        "collision",
+        "curvature",
+        "lat_accel",
+        "long_accel",
+        "smooth_theta",
+        "smooth_v",
+        "speed_reward"
+      ],
+      "weights": [
+        1.0,
+        1.0,
+        1.0,
+        5.0,
+        1.0,
+        1.0,
+        0.5,
+        0.20000000298023224,
+        2.0
+      ],
+      "bubble_radius": 0.2,
+      "collision_margin": 0.35,
+      "a_lat_max": 10.0,
+      "sigma_min_squared": [
+        0.0625,
+        0.25
+      ]
+    },
+    "lap_target": 20,
+    "completed_laps": 3,
+    "termination": "contact_obstacle",
+    "elapsed_sim_s": 49.07,
+    "lap_times_s": [
+      16.47,
+      14.810000000000002,
+      15.29
+    ],
+    "best_lap_s": 14.810000000000002,
+    "mean_lap_s": 15.523333333333333,
+    "mean_speed_mps": 3.208882114803469,
+    "travel_m": 157.51305204341236,
+    "steer_rms_rad": 0.13229706170571398,
+    "steer_rate_rms_rad_s": 0.6529956047382693,
+    "steer_rate_p95_rad_s": 1.3736047049279665,
+    "steer_total_variation_per_m": 0.11063389489319651,
+    "global_raceline_offset_rms_m": 0.31034580151471997,
+    "path_max_curvature_p50_p95": [
+      0.5259738291180565,
+      1.3099136927217525
+    ],
+    "planned_speed_mean_mps": 5.630195054891396,
+    "planning_ms": {
+      "p50": 7.8305719999995915,
+      "p95": 10.492064199997841,
+      "max": 21.366115999995827
+    },
+    "cpp_ms_p95": 0.08555309999920269,
+    "ess_mean": 1.783332250997151,
+    "ess_normalized_mean": 0.006966141605457621,
+    "cost_constraint_pass_fraction": 0.00213610616089613,
+    "trace_columns": [
+      "t",
+      "x",
+      "y",
+      "vx",
+      "target_speed",
+      "steer",
+      "lateral",
+      "lap",
+      "actual_steer"
+    ],
+    "wall_s": 11.553173841000003,
+    "scope": "Frozen main p60 + actual compiled main C++ PP patch; deterministic GT-input diagnostic, no ROS transport; first contact terminates; not official scoring."
+  },
+  {
+    "config": {
+      "method": "controller_prox_laguerre",
+      "K": 256,
+      "cutoff": 0.2,
+      "basis": 4,
+      "gap": true,
+      "profile": "main",
+      "base": "smooth"
+    },
+    "seed": 30103,
+    "requested_obstacles": 9,
+    "actual_obstacles_per_lap": [
+      9,
+      8,
+      8,
+      9,
+      7,
+      9,
+      8,
+      7
+    ],
+    "sampling_config": {
+      "method": "spatial_laguerre",
+      "base": "smooth",
+      "cost_geometry": "cpp",
+      "include_mean": true,
+      "prior_mode": "proximal",
+      "prior_weight": 0.02,
+      "carry": true,
+      "reproject_group_hold": true,
+      "basis": 4,
+      "length": 1.5
+    },
+    "fingerprints": {
+      "benchmark.py": "97fe486a735a9dba17eb266a47a6dcad8fcfe0778c852041230248dc8b8fc16f",
+      "native_controller.py": "4ae68baacbe8ae75ee3f3730b74544e9183ae60255ee41cbcff774222ac85cd4",
+      "native_pp.cpp": "02042f25e7f72f1ec79ec4ee1ef81e90b54a2d57db4ae4edbba22eaed8c9ac2f",
+      "release/mppi_planner/checkpoint.pt": "2375ecdf6a59665d32c61ae5d78a3c9d6c9ccb1c7ff19ee6b5b4ce71f8160db7",
+      "release/mppi_planner/config.yaml": "2584a71f7876b175c074278ed9e5054177eef56bc65a44b237b1f6dbedb7e959",
+      "native/libteam_pp.so": "9fa6e0314c6c90b4a21061f8031248cdf8c1c865da6c983fd70283d6b7864244",
+      "native/stack_master/config/NUC2/l1_params.yaml": "115e3fdef3ce2b6476e834ecd7135978019232e3ae15078d1f789cf0eda3011d",
+      "release/mppi_planner/mppi_sampling.py": "633cb242952efc7e5db4ef207a6afa859168b1d7cf9fee2695638030cb881900",
+      "release/mppi_planner/model.py": "eb98258dba962a8da98f21dce40b637b51e70c94da3ebfed4d88a5395e235646",
+      "release/mppi_planner/ros_node.py": "08648c15cfa17ac80ad18af3dbbbf43f6dc0fabd63ba46afec68ba22b8290c37",
+      "release/mppi_planner/gap_select.py": "ddb4c7c286d7754a4c0329ff62b852399393e8b6625a2ff1376c47c6002dcd0c",
+      "release/mppi_planner/pure_pursuit.py": "88d052a177a2f31c72cbd7175704a094d790e7e4e5e2c386d977ffd909f9373a",
+      "release/mppi_planner/planner.py": "80890cf543272ccace956ca464527e5ebaff2d2eb7524699f9354d491561d902",
+      "release/mppi_planner/environment.py": "78c00a566fb2e88988ecec1b899c8a71ab9c0a4721ddc4a6197864e8d7d6b5fb",
+      "release/mppi_noise/proximal.py": "0c85ab92883482f68ed8ee1c85aad8b13eb4fe1f7d326f18f8c7a7347ab41207",
+      "release/mppi_noise/sampling.py": "3f605965d4948d485390f5d9dd022fa3c3b79e07b0ea776375fbc94d7c12fa1f",
+      "release/mppi_noise/projection.py": "c3f934f20158d379cdc6756eee45b2611021048ff0a7fd632e2397f69bbab8f4",
+      "release/mppi_noise/__init__.py": "b4cc98c51cd583523ccd8a246b988a6124ef346dce0561b52b85c3425abf7cfe",
+      "release/mppi_noise/quasi.py": "dfcccfa703f6d3927c256b1ad2ce775c3a277fc40fb8a7cbcd47f5e55d9a1d95",
+      "release/mppi_noise/controller_cost.py": "4818eec6870696f11575587121ba6bf442239308610b3041f0f5cb488f0be17c"
+    },
+    "effective_cost": {
+      "lambda": 1.0,
+      "features": [
+        "raceline_lat",
+        "raceline_speed",
+        "collision",
+        "curvature",
+        "lat_accel",
+        "long_accel",
+        "smooth_theta",
+        "smooth_v",
+        "speed_reward"
+      ],
+      "weights": [
+        1.0,
+        1.0,
+        1.0,
+        5.0,
+        1.0,
+        1.0,
+        0.5,
+        0.20000000298023224,
+        2.0
+      ],
+      "bubble_radius": 0.2,
+      "collision_margin": 0.35,
+      "a_lat_max": 10.0,
+      "sigma_min_squared": [
+        0.0625,
+        0.25
+      ]
+    },
+    "lap_target": 20,
+    "completed_laps": 7,
+    "termination": "contact_wall",
+    "elapsed_sim_s": 113.18,
+    "lap_times_s": [
+      15.07,
+      14.66,
+      15.98,
+      15.509999999999998,
+      15.650000000000006,
+      15.159999999999997,
+      15.269999999999996
+    ],
+    "best_lap_s": 14.66,
+    "mean_lap_s": 15.328571428571427,
+    "mean_speed_mps": 3.2515661505742672,
+    "travel_m": 367.88598337011956,
+    "steer_rms_rad": 0.1394228352444561,
+    "steer_rate_rms_rad_s": 0.658339066249004,
+    "steer_rate_p95_rad_s": 1.1230401954810487,
+    "steer_total_variation_per_m": 0.11249716666518758,
+    "global_raceline_offset_rms_m": 0.30422646214622634,
+    "path_max_curvature_p50_p95": [
+      0.5129142881165036,
+      1.3132251729033608
+    ],
+    "planned_speed_mean_mps": 6.287574818930441,
+    "planning_ms": {
+      "p50": 7.900382000002537,
+      "p95": 10.316433999994244,
+      "max": 32.29471000000217
+    },
+    "cpp_ms_p95": 0.0842749000057097,
+    "ess_mean": 7.19941494658642,
+    "ess_normalized_mean": 0.028122714635103203,
+    "cost_constraint_pass_fraction": 0.01729516342756184,
+    "trace_columns": [
+      "t",
+      "x",
+      "y",
+      "vx",
+      "target_speed",
+      "steer",
+      "lateral",
+      "lap",
+      "actual_steer"
+    ],
+    "wall_s": 26.671305977000003,
+    "scope": "Frozen main p60 + actual compiled main C++ PP patch; deterministic GT-input diagnostic, no ROS transport; first contact terminates; not official scoring."
+  },
+  {
+    "config": {
+      "method": "baseline",
+      "K": 256,
+      "cutoff": 0.2,
+      "basis": 4,
+      "gap": true,
+      "profile": "main",
+      "base": "smooth"
+    },
+    "seed": 30104,
+    "requested_obstacles": 9,
+    "actual_obstacles_per_lap": [
+      9
+    ],
+    "sampling_config": "smooth",
+    "fingerprints": {
+      "benchmark.py": "97fe486a735a9dba17eb266a47a6dcad8fcfe0778c852041230248dc8b8fc16f",
+      "native_controller.py": "4ae68baacbe8ae75ee3f3730b74544e9183ae60255ee41cbcff774222ac85cd4",
+      "native_pp.cpp": "02042f25e7f72f1ec79ec4ee1ef81e90b54a2d57db4ae4edbba22eaed8c9ac2f",
+      "release/mppi_planner/checkpoint.pt": "2375ecdf6a59665d32c61ae5d78a3c9d6c9ccb1c7ff19ee6b5b4ce71f8160db7",
+      "release/mppi_planner/config.yaml": "2584a71f7876b175c074278ed9e5054177eef56bc65a44b237b1f6dbedb7e959",
+      "native/libteam_pp.so": "9fa6e0314c6c90b4a21061f8031248cdf8c1c865da6c983fd70283d6b7864244",
+      "native/stack_master/config/NUC2/l1_params.yaml": "115e3fdef3ce2b6476e834ecd7135978019232e3ae15078d1f789cf0eda3011d",
+      "release/mppi_planner/mppi_sampling.py": "633cb242952efc7e5db4ef207a6afa859168b1d7cf9fee2695638030cb881900",
+      "release/mppi_planner/model.py": "eb98258dba962a8da98f21dce40b637b51e70c94da3ebfed4d88a5395e235646",
+      "release/mppi_planner/ros_node.py": "08648c15cfa17ac80ad18af3dbbbf43f6dc0fabd63ba46afec68ba22b8290c37",
+      "release/mppi_planner/gap_select.py": "ddb4c7c286d7754a4c0329ff62b852399393e8b6625a2ff1376c47c6002dcd0c",
+      "release/mppi_planner/pure_pursuit.py": "88d052a177a2f31c72cbd7175704a094d790e7e4e5e2c386d977ffd909f9373a",
+      "release/mppi_planner/planner.py": "80890cf543272ccace956ca464527e5ebaff2d2eb7524699f9354d491561d902",
+      "release/mppi_planner/environment.py": "78c00a566fb2e88988ecec1b899c8a71ab9c0a4721ddc4a6197864e8d7d6b5fb",
+      "release/mppi_noise/proximal.py": "0c85ab92883482f68ed8ee1c85aad8b13eb4fe1f7d326f18f8c7a7347ab41207",
+      "release/mppi_noise/sampling.py": "3f605965d4948d485390f5d9dd022fa3c3b79e07b0ea776375fbc94d7c12fa1f",
+      "release/mppi_noise/projection.py": "c3f934f20158d379cdc6756eee45b2611021048ff0a7fd632e2397f69bbab8f4",
+      "release/mppi_noise/__init__.py": "b4cc98c51cd583523ccd8a246b988a6124ef346dce0561b52b85c3425abf7cfe",
+      "release/mppi_noise/quasi.py": "dfcccfa703f6d3927c256b1ad2ce775c3a277fc40fb8a7cbcd47f5e55d9a1d95",
+      "release/mppi_noise/controller_cost.py": "4818eec6870696f11575587121ba6bf442239308610b3041f0f5cb488f0be17c"
+    },
+    "effective_cost": {
+      "lambda": 1.0,
+      "features": [
+        "raceline_lat",
+        "raceline_speed",
+        "collision",
+        "curvature",
+        "lat_accel",
+        "long_accel",
+        "smooth_theta",
+        "smooth_v",
+        "speed_reward"
+      ],
+      "weights": [
+        1.0,
+        1.0,
+        1.0,
+        5.0,
+        1.0,
+        1.0,
+        0.5,
+        0.20000000298023224,
+        2.0
+      ],
+      "bubble_radius": 0.2,
+      "collision_margin": 0.35,
+      "a_lat_max": 10.0,
+      "sigma_min_squared": [
+        0.0625,
+        0.25
+      ]
+    },
+    "lap_target": 20,
+    "completed_laps": 0,
+    "termination": "contact_wall",
+    "elapsed_sim_s": 18.62,
+    "lap_times_s": [],
+    "best_lap_s": null,
+    "mean_lap_s": null,
+    "mean_speed_mps": 1.5500692402673053,
+    "travel_m": 28.851595492363643,
+    "steer_rms_rad": 0.17474820434405272,
+    "steer_rate_rms_rad_s": 1.6262865027673632,
+    "steer_rate_p95_rad_s": 3.4585846331046897,
+    "steer_total_variation_per_m": 0.5893963658276637,
+    "global_raceline_offset_rms_m": 0.759464273649883,
+    "path_max_curvature_p50_p95": [
+      2.813604736923701,
+      4.445871743319959
+    ],
+    "planned_speed_mean_mps": 4.007254331744708,
+    "planning_ms": {
+      "p50": 6.180030999999531,
+      "p95": 7.863760200001479,
+      "max": 9.287387000000535
+    },
+    "cpp_ms_p95": 0.08827679999399146,
+    "ess_mean": 2.3463503627291313,
+    "ess_normalized_mean": 0.00916543110441067,
+    "cost_constraint_pass_fraction": 0.023626005361930293,
+    "trace_columns": [
+      "t",
+      "x",
+      "y",
+      "vx",
+      "target_speed",
+      "steer",
+      "lateral",
+      "lap",
+      "actual_steer"
+    ],
+    "wall_s": 3.694069488000011,
+    "scope": "Frozen main p60 + actual compiled main C++ PP patch; deterministic GT-input diagnostic, no ROS transport; first contact terminates; not official scoring."
+  },
+  {
+    "config": {
+      "method": "lp",
+      "K": 256,
+      "cutoff": 0.2,
+      "basis": 4,
+      "gap": true,
+      "profile": "main",
+      "base": "smooth"
+    },
+    "seed": 30104,
+    "requested_obstacles": 9,
+    "actual_obstacles_per_lap": [
+      9,
+      9
+    ],
+    "sampling_config": {
+      "method": "spatial_lp",
+      "base": "smooth",
+      "cutoff": 0.2,
+      "basis": 4,
+      "length": 1.5
+    },
+    "fingerprints": {
+      "benchmark.py": "97fe486a735a9dba17eb266a47a6dcad8fcfe0778c852041230248dc8b8fc16f",
+      "native_controller.py": "4ae68baacbe8ae75ee3f3730b74544e9183ae60255ee41cbcff774222ac85cd4",
+      "native_pp.cpp": "02042f25e7f72f1ec79ec4ee1ef81e90b54a2d57db4ae4edbba22eaed8c9ac2f",
+      "release/mppi_planner/checkpoint.pt": "2375ecdf6a59665d32c61ae5d78a3c9d6c9ccb1c7ff19ee6b5b4ce71f8160db7",
+      "release/mppi_planner/config.yaml": "2584a71f7876b175c074278ed9e5054177eef56bc65a44b237b1f6dbedb7e959",
+      "native/libteam_pp.so": "9fa6e0314c6c90b4a21061f8031248cdf8c1c865da6c983fd70283d6b7864244",
+      "native/stack_master/config/NUC2/l1_params.yaml": "115e3fdef3ce2b6476e834ecd7135978019232e3ae15078d1f789cf0eda3011d",
+      "release/mppi_planner/mppi_sampling.py": "633cb242952efc7e5db4ef207a6afa859168b1d7cf9fee2695638030cb881900",
+      "release/mppi_planner/model.py": "eb98258dba962a8da98f21dce40b637b51e70c94da3ebfed4d88a5395e235646",
+      "release/mppi_planner/ros_node.py": "08648c15cfa17ac80ad18af3dbbbf43f6dc0fabd63ba46afec68ba22b8290c37",
+      "release/mppi_planner/gap_select.py": "ddb4c7c286d7754a4c0329ff62b852399393e8b6625a2ff1376c47c6002dcd0c",
+      "release/mppi_planner/pure_pursuit.py": "88d052a177a2f31c72cbd7175704a094d790e7e4e5e2c386d977ffd909f9373a",
+      "release/mppi_planner/planner.py": "80890cf543272ccace956ca464527e5ebaff2d2eb7524699f9354d491561d902",
+      "release/mppi_planner/environment.py": "78c00a566fb2e88988ecec1b899c8a71ab9c0a4721ddc4a6197864e8d7d6b5fb",
+      "release/mppi_noise/proximal.py": "0c85ab92883482f68ed8ee1c85aad8b13eb4fe1f7d326f18f8c7a7347ab41207",
+      "release/mppi_noise/sampling.py": "3f605965d4948d485390f5d9dd022fa3c3b79e07b0ea776375fbc94d7c12fa1f",
+      "release/mppi_noise/projection.py": "c3f934f20158d379cdc6756eee45b2611021048ff0a7fd632e2397f69bbab8f4",
+      "release/mppi_noise/__init__.py": "b4cc98c51cd583523ccd8a246b988a6124ef346dce0561b52b85c3425abf7cfe",
+      "release/mppi_noise/quasi.py": "dfcccfa703f6d3927c256b1ad2ce775c3a277fc40fb8a7cbcd47f5e55d9a1d95",
+      "release/mppi_noise/controller_cost.py": "4818eec6870696f11575587121ba6bf442239308610b3041f0f5cb488f0be17c"
+    },
+    "effective_cost": {
+      "lambda": 1.0,
+      "features": [
+        "raceline_lat",
+        "raceline_speed",
+        "collision",
+        "curvature",
+        "lat_accel",
+        "long_accel",
+        "smooth_theta",
+        "smooth_v",
+        "speed_reward"
+      ],
+      "weights": [
+        1.0,
+        1.0,
+        1.0,
+        5.0,
+        1.0,
+        1.0,
+        0.5,
+        0.20000000298023224,
+        2.0
+      ],
+      "bubble_radius": 0.2,
+      "collision_margin": 0.35,
+      "a_lat_max": 10.0,
+      "sigma_min_squared": [
+        0.0625,
+        0.25
+      ]
+    },
+    "lap_target": 20,
+    "completed_laps": 1,
+    "termination": "contact_obstacle",
+    "elapsed_sim_s": 46.42,
+    "lap_times_s": [
+      36.550000000000004
+    ],
+    "best_lap_s": 36.550000000000004,
+    "mean_lap_s": 36.550000000000004,
+    "mean_speed_mps": 1.6323858219205647,
+    "travel_m": 75.75234495920358,
+    "steer_rms_rad": 0.15799732825499851,
+    "steer_rate_rms_rad_s": 1.6130806244324782,
+    "steer_rate_p95_rad_s": 3.880268134537359,
+    "steer_total_variation_per_m": 0.5841473124521253,
+    "global_raceline_offset_rms_m": 0.7604894301753394,
+    "path_max_curvature_p50_p95": [
+      2.701996192245527,
+      4.229708673843413
+    ],
+    "planned_speed_mean_mps": 4.12807821483222,
+    "planning_ms": {
+      "p50": 6.6225420000023405,
+      "p95": 8.692266999992171,
+      "max": 13.466631999989431
+    },
+    "cpp_ms_p95": 0.08535479998954541,
+    "ess_mean": 2.1251940697720286,
+    "ess_normalized_mean": 0.008301539335046987,
+    "cost_constraint_pass_fraction": 0.01791661060279871,
+    "trace_columns": [
+      "t",
+      "x",
+      "y",
+      "vx",
+      "target_speed",
+      "steer",
+      "lateral",
+      "lap",
+      "actual_steer"
+    ],
+    "wall_s": 9.586086901000002,
+    "scope": "Frozen main p60 + actual compiled main C++ PP patch; deterministic GT-input diagnostic, no ROS transport; first contact terminates; not official scoring."
+  },
+  {
+    "config": {
+      "method": "laguerre",
+      "K": 256,
+      "cutoff": 0.2,
+      "basis": 4,
+      "gap": true,
+      "profile": "main",
+      "base": "smooth"
+    },
+    "seed": 30104,
+    "requested_obstacles": 9,
+    "actual_obstacles_per_lap": [
+      9,
+      9
+    ],
+    "sampling_config": {
+      "method": "spatial_laguerre",
+      "base": "smooth",
+      "cutoff": 0.2,
+      "basis": 4,
+      "length": 1.5
+    },
+    "fingerprints": {
+      "benchmark.py": "97fe486a735a9dba17eb266a47a6dcad8fcfe0778c852041230248dc8b8fc16f",
+      "native_controller.py": "4ae68baacbe8ae75ee3f3730b74544e9183ae60255ee41cbcff774222ac85cd4",
+      "native_pp.cpp": "02042f25e7f72f1ec79ec4ee1ef81e90b54a2d57db4ae4edbba22eaed8c9ac2f",
+      "release/mppi_planner/checkpoint.pt": "2375ecdf6a59665d32c61ae5d78a3c9d6c9ccb1c7ff19ee6b5b4ce71f8160db7",
+      "release/mppi_planner/config.yaml": "2584a71f7876b175c074278ed9e5054177eef56bc65a44b237b1f6dbedb7e959",
+      "native/libteam_pp.so": "9fa6e0314c6c90b4a21061f8031248cdf8c1c865da6c983fd70283d6b7864244",
+      "native/stack_master/config/NUC2/l1_params.yaml": "115e3fdef3ce2b6476e834ecd7135978019232e3ae15078d1f789cf0eda3011d",
+      "release/mppi_planner/mppi_sampling.py": "633cb242952efc7e5db4ef207a6afa859168b1d7cf9fee2695638030cb881900",
+      "release/mppi_planner/model.py": "eb98258dba962a8da98f21dce40b637b51e70c94da3ebfed4d88a5395e235646",
+      "release/mppi_planner/ros_node.py": "08648c15cfa17ac80ad18af3dbbbf43f6dc0fabd63ba46afec68ba22b8290c37",
+      "release/mppi_planner/gap_select.py": "ddb4c7c286d7754a4c0329ff62b852399393e8b6625a2ff1376c47c6002dcd0c",
+      "release/mppi_planner/pure_pursuit.py": "88d052a177a2f31c72cbd7175704a094d790e7e4e5e2c386d977ffd909f9373a",
+      "release/mppi_planner/planner.py": "80890cf543272ccace956ca464527e5ebaff2d2eb7524699f9354d491561d902",
+      "release/mppi_planner/environment.py": "78c00a566fb2e88988ecec1b899c8a71ab9c0a4721ddc4a6197864e8d7d6b5fb",
+      "release/mppi_noise/proximal.py": "0c85ab92883482f68ed8ee1c85aad8b13eb4fe1f7d326f18f8c7a7347ab41207",
+      "release/mppi_noise/sampling.py": "3f605965d4948d485390f5d9dd022fa3c3b79e07b0ea776375fbc94d7c12fa1f",
+      "release/mppi_noise/projection.py": "c3f934f20158d379cdc6756eee45b2611021048ff0a7fd632e2397f69bbab8f4",
+      "release/mppi_noise/__init__.py": "b4cc98c51cd583523ccd8a246b988a6124ef346dce0561b52b85c3425abf7cfe",
+      "release/mppi_noise/quasi.py": "dfcccfa703f6d3927c256b1ad2ce775c3a277fc40fb8a7cbcd47f5e55d9a1d95",
+      "release/mppi_noise/controller_cost.py": "4818eec6870696f11575587121ba6bf442239308610b3041f0f5cb488f0be17c"
+    },
+    "effective_cost": {
+      "lambda": 1.0,
+      "features": [
+        "raceline_lat",
+        "raceline_speed",
+        "collision",
+        "curvature",
+        "lat_accel",
+        "long_accel",
+        "smooth_theta",
+        "smooth_v",
+        "speed_reward"
+      ],
+      "weights": [
+        1.0,
+        1.0,
+        1.0,
+        5.0,
+        1.0,
+        1.0,
+        0.5,
+        0.20000000298023224,
+        2.0
+      ],
+      "bubble_radius": 0.2,
+      "collision_margin": 0.35,
+      "a_lat_max": 10.0,
+      "sigma_min_squared": [
+        0.0625,
+        0.25
+      ]
+    },
+    "lap_target": 20,
+    "completed_laps": 1,
+    "termination": "contact_obstacle",
+    "elapsed_sim_s": 46.11,
+    "lap_times_s": [
+      35.92
+    ],
+    "best_lap_s": 35.92,
+    "mean_lap_s": 35.92,
+    "mean_speed_mps": 1.6483972622828373,
+    "travel_m": 75.99992041170093,
+    "steer_rms_rad": 0.16175226953976904,
+    "steer_rate_rms_rad_s": 1.4639251940646238,
+    "steer_rate_p95_rad_s": 3.1765366807113455,
+    "steer_total_variation_per_m": 0.4947161407954882,
+    "global_raceline_offset_rms_m": 0.7522948430932562,
+    "path_max_curvature_p50_p95": [
+      2.557115847744504,
+      4.032598385761787
+    ],
+    "planned_speed_mean_mps": 4.207282940848032,
+    "planning_ms": {
+      "p50": 6.655073999993988,
+      "p95": 8.968746800000815,
+      "max": 12.396140000006994
+    },
+    "cpp_ms_p95": 0.08586280000315581,
+    "ess_mean": 3.0773033420287903,
+    "ess_normalized_mean": 0.012020716179799962,
+    "cost_constraint_pass_fraction": 0.06985119853737812,
+    "trace_columns": [
+      "t",
+      "x",
+      "y",
+      "vx",
+      "target_speed",
+      "steer",
+      "lateral",
+      "lap",
+      "actual_steer"
+    ],
+    "wall_s": 9.572203906000013,
+    "scope": "Frozen main p60 + actual compiled main C++ PP patch; deterministic GT-input diagnostic, no ROS transport; first contact terminates; not official scoring."
+  },
+  {
+    "config": {
+      "method": "controller_prox_warp",
+      "K": 256,
+      "cutoff": 0.2,
+      "basis": 4,
+      "gap": true,
+      "profile": "main",
+      "base": "smooth"
+    },
+    "seed": 30104,
+    "requested_obstacles": 9,
+    "actual_obstacles_per_lap": [
+      9,
+      9,
+      9,
+      7
+    ],
+    "sampling_config": {
+      "method": "legacy",
+      "base": "smooth",
+      "cost_geometry": "cpp",
+      "include_mean": true,
+      "prior_mode": "proximal",
+      "prior_weight": 0.02,
+      "carry": true,
+      "reproject_group_hold": true
+    },
+    "fingerprints": {
+      "benchmark.py": "97fe486a735a9dba17eb266a47a6dcad8fcfe0778c852041230248dc8b8fc16f",
+      "native_controller.py": "4ae68baacbe8ae75ee3f3730b74544e9183ae60255ee41cbcff774222ac85cd4",
+      "native_pp.cpp": "02042f25e7f72f1ec79ec4ee1ef81e90b54a2d57db4ae4edbba22eaed8c9ac2f",
+      "release/mppi_planner/checkpoint.pt": "2375ecdf6a59665d32c61ae5d78a3c9d6c9ccb1c7ff19ee6b5b4ce71f8160db7",
+      "release/mppi_planner/config.yaml": "2584a71f7876b175c074278ed9e5054177eef56bc65a44b237b1f6dbedb7e959",
+      "native/libteam_pp.so": "9fa6e0314c6c90b4a21061f8031248cdf8c1c865da6c983fd70283d6b7864244",
+      "native/stack_master/config/NUC2/l1_params.yaml": "115e3fdef3ce2b6476e834ecd7135978019232e3ae15078d1f789cf0eda3011d",
+      "release/mppi_planner/mppi_sampling.py": "633cb242952efc7e5db4ef207a6afa859168b1d7cf9fee2695638030cb881900",
+      "release/mppi_planner/model.py": "eb98258dba962a8da98f21dce40b637b51e70c94da3ebfed4d88a5395e235646",
+      "release/mppi_planner/ros_node.py": "08648c15cfa17ac80ad18af3dbbbf43f6dc0fabd63ba46afec68ba22b8290c37",
+      "release/mppi_planner/gap_select.py": "ddb4c7c286d7754a4c0329ff62b852399393e8b6625a2ff1376c47c6002dcd0c",
+      "release/mppi_planner/pure_pursuit.py": "88d052a177a2f31c72cbd7175704a094d790e7e4e5e2c386d977ffd909f9373a",
+      "release/mppi_planner/planner.py": "80890cf543272ccace956ca464527e5ebaff2d2eb7524699f9354d491561d902",
+      "release/mppi_planner/environment.py": "78c00a566fb2e88988ecec1b899c8a71ab9c0a4721ddc4a6197864e8d7d6b5fb",
+      "release/mppi_noise/proximal.py": "0c85ab92883482f68ed8ee1c85aad8b13eb4fe1f7d326f18f8c7a7347ab41207",
+      "release/mppi_noise/sampling.py": "3f605965d4948d485390f5d9dd022fa3c3b79e07b0ea776375fbc94d7c12fa1f",
+      "release/mppi_noise/projection.py": "c3f934f20158d379cdc6756eee45b2611021048ff0a7fd632e2397f69bbab8f4",
+      "release/mppi_noise/__init__.py": "b4cc98c51cd583523ccd8a246b988a6124ef346dce0561b52b85c3425abf7cfe",
+      "release/mppi_noise/quasi.py": "dfcccfa703f6d3927c256b1ad2ce775c3a277fc40fb8a7cbcd47f5e55d9a1d95",
+      "release/mppi_noise/controller_cost.py": "4818eec6870696f11575587121ba6bf442239308610b3041f0f5cb488f0be17c"
+    },
+    "effective_cost": {
+      "lambda": 1.0,
+      "features": [
+        "raceline_lat",
+        "raceline_speed",
+        "collision",
+        "curvature",
+        "lat_accel",
+        "long_accel",
+        "smooth_theta",
+        "smooth_v",
+        "speed_reward"
+      ],
+      "weights": [
+        1.0,
+        1.0,
+        1.0,
+        5.0,
+        1.0,
+        1.0,
+        0.5,
+        0.20000000298023224,
+        2.0
+      ],
+      "bubble_radius": 0.2,
+      "collision_margin": 0.35,
+      "a_lat_max": 10.0,
+      "sigma_min_squared": [
+        0.0625,
+        0.25
+      ]
+    },
+    "lap_target": 20,
+    "completed_laps": 3,
+    "termination": "contact_obstacle",
+    "elapsed_sim_s": 50.18,
+    "lap_times_s": [
+      16.68,
+      15.61,
+      15.170000000000002
+    ],
+    "best_lap_s": 15.170000000000002,
+    "mean_lap_s": 15.82,
+    "mean_speed_mps": 3.1022853026937085,
+    "travel_m": 155.75021665953628,
+    "steer_rms_rad": 0.1361841352979048,
+    "steer_rate_rms_rad_s": 0.7110599714450198,
+    "steer_rate_p95_rad_s": 1.5782517630895287,
+    "steer_total_variation_per_m": 0.12382738118615434,
+    "global_raceline_offset_rms_m": 0.3750730094216632,
+    "path_max_curvature_p50_p95": [
+      0.532558287078581,
+      1.639347933679348
+    ],
+    "planned_speed_mean_mps": 5.401491606377985,
+    "planning_ms": {
+      "p50": 7.653847500002087,
+      "p95": 9.941738550004686,
+      "max": 46.279548000001114
+    },
+    "cpp_ms_p95": 0.07943770000480298,
+    "ess_mean": 1.2638129245237526,
+    "ess_normalized_mean": 0.004936769236420909,
+    "cost_constraint_pass_fraction": 0.007590730826693227,
+    "trace_columns": [
+      "t",
+      "x",
+      "y",
+      "vx",
+      "target_speed",
+      "steer",
+      "lateral",
+      "lap",
+      "actual_steer"
+    ],
+    "wall_s": 11.67348255200001,
+    "scope": "Frozen main p60 + actual compiled main C++ PP patch; deterministic GT-input diagnostic, no ROS transport; first contact terminates; not official scoring."
+  },
+  {
+    "config": {
+      "method": "controller_prox_lp",
+      "K": 256,
+      "cutoff": 0.2,
+      "basis": 4,
+      "gap": true,
+      "profile": "main",
+      "base": "smooth"
+    },
+    "seed": 30104,
+    "requested_obstacles": 9,
+    "actual_obstacles_per_lap": [
+      9,
+      9
+    ],
+    "sampling_config": {
+      "method": "spatial_lp",
+      "base": "smooth",
+      "cost_geometry": "cpp",
+      "include_mean": true,
+      "prior_mode": "proximal",
+      "prior_weight": 0.02,
+      "carry": true,
+      "reproject_group_hold": true,
+      "cutoff": 0.2,
+      "order": 2,
+      "grid_step": 0.02
+    },
+    "fingerprints": {
+      "benchmark.py": "97fe486a735a9dba17eb266a47a6dcad8fcfe0778c852041230248dc8b8fc16f",
+      "native_controller.py": "4ae68baacbe8ae75ee3f3730b74544e9183ae60255ee41cbcff774222ac85cd4",
+      "native_pp.cpp": "02042f25e7f72f1ec79ec4ee1ef81e90b54a2d57db4ae4edbba22eaed8c9ac2f",
+      "release/mppi_planner/checkpoint.pt": "2375ecdf6a59665d32c61ae5d78a3c9d6c9ccb1c7ff19ee6b5b4ce71f8160db7",
+      "release/mppi_planner/config.yaml": "2584a71f7876b175c074278ed9e5054177eef56bc65a44b237b1f6dbedb7e959",
+      "native/libteam_pp.so": "9fa6e0314c6c90b4a21061f8031248cdf8c1c865da6c983fd70283d6b7864244",
+      "native/stack_master/config/NUC2/l1_params.yaml": "115e3fdef3ce2b6476e834ecd7135978019232e3ae15078d1f789cf0eda3011d",
+      "release/mppi_planner/mppi_sampling.py": "633cb242952efc7e5db4ef207a6afa859168b1d7cf9fee2695638030cb881900",
+      "release/mppi_planner/model.py": "eb98258dba962a8da98f21dce40b637b51e70c94da3ebfed4d88a5395e235646",
+      "release/mppi_planner/ros_node.py": "08648c15cfa17ac80ad18af3dbbbf43f6dc0fabd63ba46afec68ba22b8290c37",
+      "release/mppi_planner/gap_select.py": "ddb4c7c286d7754a4c0329ff62b852399393e8b6625a2ff1376c47c6002dcd0c",
+      "release/mppi_planner/pure_pursuit.py": "88d052a177a2f31c72cbd7175704a094d790e7e4e5e2c386d977ffd909f9373a",
+      "release/mppi_planner/planner.py": "80890cf543272ccace956ca464527e5ebaff2d2eb7524699f9354d491561d902",
+      "release/mppi_planner/environment.py": "78c00a566fb2e88988ecec1b899c8a71ab9c0a4721ddc4a6197864e8d7d6b5fb",
+      "release/mppi_noise/proximal.py": "0c85ab92883482f68ed8ee1c85aad8b13eb4fe1f7d326f18f8c7a7347ab41207",
+      "release/mppi_noise/sampling.py": "3f605965d4948d485390f5d9dd022fa3c3b79e07b0ea776375fbc94d7c12fa1f",
+      "release/mppi_noise/projection.py": "c3f934f20158d379cdc6756eee45b2611021048ff0a7fd632e2397f69bbab8f4",
+      "release/mppi_noise/__init__.py": "b4cc98c51cd583523ccd8a246b988a6124ef346dce0561b52b85c3425abf7cfe",
+      "release/mppi_noise/quasi.py": "dfcccfa703f6d3927c256b1ad2ce775c3a277fc40fb8a7cbcd47f5e55d9a1d95",
+      "release/mppi_noise/controller_cost.py": "4818eec6870696f11575587121ba6bf442239308610b3041f0f5cb488f0be17c"
+    },
+    "effective_cost": {
+      "lambda": 1.0,
+      "features": [
+        "raceline_lat",
+        "raceline_speed",
+        "collision",
+        "curvature",
+        "lat_accel",
+        "long_accel",
+        "smooth_theta",
+        "smooth_v",
+        "speed_reward"
+      ],
+      "weights": [
+        1.0,
+        1.0,
+        1.0,
+        5.0,
+        1.0,
+        1.0,
+        0.5,
+        0.20000000298023224,
+        2.0
+      ],
+      "bubble_radius": 0.2,
+      "collision_margin": 0.35,
+      "a_lat_max": 10.0,
+      "sigma_min_squared": [
+        0.0625,
+        0.25
+      ]
+    },
+    "lap_target": 20,
+    "completed_laps": 1,
+    "termination": "contact_obstacle",
+    "elapsed_sim_s": 16.37,
+    "lap_times_s": [
+      15.39
+    ],
+    "best_lap_s": 15.39,
+    "mean_lap_s": 15.39,
+    "mean_speed_mps": 3.4429528077690383,
+    "travel_m": 56.34618242649197,
+    "steer_rms_rad": 0.1313051186936202,
+    "steer_rate_rms_rad_s": 0.5787624585636414,
+    "steer_rate_p95_rad_s": 1.3012683211925007,
+    "steer_total_variation_per_m": 0.09492592635955523,
+    "global_raceline_offset_rms_m": 0.2524540177111098,
+    "path_max_curvature_p50_p95": [
+      0.49260217580556953,
+      1.3857930363737114
+    ],
+    "planned_speed_mean_mps": 5.244822731105293,
+    "planning_ms": {
+      "p50": 7.71279399999969,
+      "p95": 9.345322499999043,
+      "max": 13.484629000004134
+    },
+    "cpp_ms_p95": 0.0874550000048656,
+    "ess_mean": 2.156684787535086,
+    "ess_normalized_mean": 0.008424549951308929,
+    "cost_constraint_pass_fraction": 0.005097179878048781,
+    "trace_columns": [
+      "t",
+      "x",
+      "y",
+      "vx",
+      "target_speed",
+      "steer",
+      "lateral",
+      "lap",
+      "actual_steer"
+    ],
+    "wall_s": 3.730134840000005,
+    "scope": "Frozen main p60 + actual compiled main C++ PP patch; deterministic GT-input diagnostic, no ROS transport; first contact terminates; not official scoring."
+  },
+  {
+    "config": {
+      "method": "controller_prox_laguerre",
+      "K": 256,
+      "cutoff": 0.2,
+      "basis": 4,
+      "gap": true,
+      "profile": "main",
+      "base": "smooth"
+    },
+    "seed": 30104,
+    "requested_obstacles": 9,
+    "actual_obstacles_per_lap": [
+      9,
+      9,
+      9,
+      7,
+      8,
+      8,
+      9,
+      8,
+      9,
+      9,
+      9,
+      7
+    ],
+    "sampling_config": {
+      "method": "spatial_laguerre",
+      "base": "smooth",
+      "cost_geometry": "cpp",
+      "include_mean": true,
+      "prior_mode": "proximal",
+      "prior_weight": 0.02,
+      "carry": true,
+      "reproject_group_hold": true,
+      "basis": 4,
+      "length": 1.5
+    },
+    "fingerprints": {
+      "benchmark.py": "97fe486a735a9dba17eb266a47a6dcad8fcfe0778c852041230248dc8b8fc16f",
+      "native_controller.py": "4ae68baacbe8ae75ee3f3730b74544e9183ae60255ee41cbcff774222ac85cd4",
+      "native_pp.cpp": "02042f25e7f72f1ec79ec4ee1ef81e90b54a2d57db4ae4edbba22eaed8c9ac2f",
+      "release/mppi_planner/checkpoint.pt": "2375ecdf6a59665d32c61ae5d78a3c9d6c9ccb1c7ff19ee6b5b4ce71f8160db7",
+      "release/mppi_planner/config.yaml": "2584a71f7876b175c074278ed9e5054177eef56bc65a44b237b1f6dbedb7e959",
+      "native/libteam_pp.so": "9fa6e0314c6c90b4a21061f8031248cdf8c1c865da6c983fd70283d6b7864244",
+      "native/stack_master/config/NUC2/l1_params.yaml": "115e3fdef3ce2b6476e834ecd7135978019232e3ae15078d1f789cf0eda3011d",
+      "release/mppi_planner/mppi_sampling.py": "633cb242952efc7e5db4ef207a6afa859168b1d7cf9fee2695638030cb881900",
+      "release/mppi_planner/model.py": "eb98258dba962a8da98f21dce40b637b51e70c94da3ebfed4d88a5395e235646",
+      "release/mppi_planner/ros_node.py": "08648c15cfa17ac80ad18af3dbbbf43f6dc0fabd63ba46afec68ba22b8290c37",
+      "release/mppi_planner/gap_select.py": "ddb4c7c286d7754a4c0329ff62b852399393e8b6625a2ff1376c47c6002dcd0c",
+      "release/mppi_planner/pure_pursuit.py": "88d052a177a2f31c72cbd7175704a094d790e7e4e5e2c386d977ffd909f9373a",
+      "release/mppi_planner/planner.py": "80890cf543272ccace956ca464527e5ebaff2d2eb7524699f9354d491561d902",
+      "release/mppi_planner/environment.py": "78c00a566fb2e88988ecec1b899c8a71ab9c0a4721ddc4a6197864e8d7d6b5fb",
+      "release/mppi_noise/proximal.py": "0c85ab92883482f68ed8ee1c85aad8b13eb4fe1f7d326f18f8c7a7347ab41207",
+      "release/mppi_noise/sampling.py": "3f605965d4948d485390f5d9dd022fa3c3b79e07b0ea776375fbc94d7c12fa1f",
+      "release/mppi_noise/projection.py": "c3f934f20158d379cdc6756eee45b2611021048ff0a7fd632e2397f69bbab8f4",
+      "release/mppi_noise/__init__.py": "b4cc98c51cd583523ccd8a246b988a6124ef346dce0561b52b85c3425abf7cfe",
+      "release/mppi_noise/quasi.py": "dfcccfa703f6d3927c256b1ad2ce775c3a277fc40fb8a7cbcd47f5e55d9a1d95",
+      "release/mppi_noise/controller_cost.py": "4818eec6870696f11575587121ba6bf442239308610b3041f0f5cb488f0be17c"
+    },
+    "effective_cost": {
+      "lambda": 1.0,
+      "features": [
+        "raceline_lat",
+        "raceline_speed",
+        "collision",
+        "curvature",
+        "lat_accel",
+        "long_accel",
+        "smooth_theta",
+        "smooth_v",
+        "speed_reward"
+      ],
+      "weights": [
+        1.0,
+        1.0,
+        1.0,
+        5.0,
+        1.0,
+        1.0,
+        0.5,
+        0.20000000298023224,
+        2.0
+      ],
+      "bubble_radius": 0.2,
+      "collision_margin": 0.35,
+      "a_lat_max": 10.0,
+      "sigma_min_squared": [
+        0.0625,
+        0.25
+      ]
+    },
+    "lap_target": 20,
+    "completed_laps": 11,
+    "termination": "contact_obstacle",
+    "elapsed_sim_s": 181.91,
+    "lap_times_s": [
+      16.52,
+      16.62,
+      14.770000000000003,
+      15.5,
+      15.969999999999992,
+      15.220000000000013,
+      15.259999999999991,
+      15.299999999999997,
+      15.689999999999998,
+      15.460000000000008,
+      15.580000000000013
+    ],
+    "best_lap_s": 14.770000000000003,
+    "mean_lap_s": 15.626363636363637,
+    "mean_speed_mps": 3.1986161774981645,
+    "travel_m": 581.6441939395692,
+    "steer_rms_rad": 0.15122209328267983,
+    "steer_rate_rms_rad_s": 0.7927751682629556,
+    "steer_rate_p95_rad_s": 1.2584948638492979,
+    "steer_total_variation_per_m": 0.12215417282644819,
+    "global_raceline_offset_rms_m": 0.31442799712081965,
+    "path_max_curvature_p50_p95": [
+      0.532782281374509,
+      1.4770646762171884
+    ],
+    "planned_speed_mean_mps": 6.179688877638764,
+    "planning_ms": {
+      "p50": 7.877930999995897,
+      "p95": 10.790943000017704,
+      "max": 65.36045100000365
+    },
+    "cpp_ms_p95": 0.08503740001515325,
+    "ess_mean": 7.160796302758458,
+    "ess_normalized_mean": 0.027971860557650226,
+    "cost_constraint_pass_fraction": 0.02002825295410827,
+    "trace_columns": [
+      "t",
+      "x",
+      "y",
+      "vx",
+      "target_speed",
+      "steer",
+      "lateral",
+      "lap",
+      "actual_steer"
+    ],
+    "wall_s": 43.16794267199998,
+    "scope": "Frozen main p60 + actual compiled main C++ PP patch; deterministic GT-input diagnostic, no ROS transport; first contact terminates; not official scoring."
+  },
+  {
+    "config": {
+      "method": "baseline",
+      "K": 256,
+      "cutoff": 0.2,
+      "basis": 4,
+      "gap": true,
+      "profile": "main",
+      "base": "smooth"
+    },
+    "seed": 30105,
+    "requested_obstacles": 9,
+    "actual_obstacles_per_lap": [
+      9
+    ],
+    "sampling_config": "smooth",
+    "fingerprints": {
+      "benchmark.py": "97fe486a735a9dba17eb266a47a6dcad8fcfe0778c852041230248dc8b8fc16f",
+      "native_controller.py": "4ae68baacbe8ae75ee3f3730b74544e9183ae60255ee41cbcff774222ac85cd4",
+      "native_pp.cpp": "02042f25e7f72f1ec79ec4ee1ef81e90b54a2d57db4ae4edbba22eaed8c9ac2f",
+      "release/mppi_planner/checkpoint.pt": "2375ecdf6a59665d32c61ae5d78a3c9d6c9ccb1c7ff19ee6b5b4ce71f8160db7",
+      "release/mppi_planner/config.yaml": "2584a71f7876b175c074278ed9e5054177eef56bc65a44b237b1f6dbedb7e959",
+      "native/libteam_pp.so": "9fa6e0314c6c90b4a21061f8031248cdf8c1c865da6c983fd70283d6b7864244",
+      "native/stack_master/config/NUC2/l1_params.yaml": "115e3fdef3ce2b6476e834ecd7135978019232e3ae15078d1f789cf0eda3011d",
+      "release/mppi_planner/mppi_sampling.py": "633cb242952efc7e5db4ef207a6afa859168b1d7cf9fee2695638030cb881900",
+      "release/mppi_planner/model.py": "eb98258dba962a8da98f21dce40b637b51e70c94da3ebfed4d88a5395e235646",
+      "release/mppi_planner/ros_node.py": "08648c15cfa17ac80ad18af3dbbbf43f6dc0fabd63ba46afec68ba22b8290c37",
+      "release/mppi_planner/gap_select.py": "ddb4c7c286d7754a4c0329ff62b852399393e8b6625a2ff1376c47c6002dcd0c",
+      "release/mppi_planner/pure_pursuit.py": "88d052a177a2f31c72cbd7175704a094d790e7e4e5e2c386d977ffd909f9373a",
+      "release/mppi_planner/planner.py": "80890cf543272ccace956ca464527e5ebaff2d2eb7524699f9354d491561d902",
+      "release/mppi_planner/environment.py": "78c00a566fb2e88988ecec1b899c8a71ab9c0a4721ddc4a6197864e8d7d6b5fb",
+      "release/mppi_noise/proximal.py": "0c85ab92883482f68ed8ee1c85aad8b13eb4fe1f7d326f18f8c7a7347ab41207",
+      "release/mppi_noise/sampling.py": "3f605965d4948d485390f5d9dd022fa3c3b79e07b0ea776375fbc94d7c12fa1f",
+      "release/mppi_noise/projection.py": "c3f934f20158d379cdc6756eee45b2611021048ff0a7fd632e2397f69bbab8f4",
+      "release/mppi_noise/__init__.py": "b4cc98c51cd583523ccd8a246b988a6124ef346dce0561b52b85c3425abf7cfe",
+      "release/mppi_noise/quasi.py": "dfcccfa703f6d3927c256b1ad2ce775c3a277fc40fb8a7cbcd47f5e55d9a1d95",
+      "release/mppi_noise/controller_cost.py": "4818eec6870696f11575587121ba6bf442239308610b3041f0f5cb488f0be17c"
+    },
+    "effective_cost": {
+      "lambda": 1.0,
+      "features": [
+        "raceline_lat",
+        "raceline_speed",
+        "collision",
+        "curvature",
+        "lat_accel",
+        "long_accel",
+        "smooth_theta",
+        "smooth_v",
+        "speed_reward"
+      ],
+      "weights": [
+        1.0,
+        1.0,
+        1.0,
+        5.0,
+        1.0,
+        1.0,
+        0.5,
+        0.20000000298023224,
+        2.0
+      ],
+      "bubble_radius": 0.2,
+      "collision_margin": 0.35,
+      "a_lat_max": 10.0,
+      "sigma_min_squared": [
+        0.0625,
+        0.25
+      ]
+    },
+    "lap_target": 20,
+    "completed_laps": 0,
+    "termination": "contact_wall",
+    "elapsed_sim_s": 18.67,
+    "lap_times_s": [],
+    "best_lap_s": null,
+    "mean_lap_s": null,
+    "mean_speed_mps": 1.5593136969515222,
+    "travel_m": 29.102154720977488,
+    "steer_rms_rad": 0.17913738428856912,
+    "steer_rate_rms_rad_s": 2.0375520118627066,
+    "steer_rate_p95_rad_s": 4.4653221823150915,
+    "steer_total_variation_per_m": 0.6768429417388595,
+    "global_raceline_offset_rms_m": 0.7764009295302966,
+    "path_max_curvature_p50_p95": [
+      2.8935136885758888,
+      4.561744682104236
+    ],
+    "planned_speed_mean_mps": 3.944863049741735,
+    "planning_ms": {
+      "p50": 6.463022500000193,
+      "p95": 9.145586649981396,
+      "max": 76.60051900001008
+    },
+    "cpp_ms_p95": 0.09318780000455712,
+    "ess_mean": 2.316488725616333,
+    "ess_normalized_mean": 0.0090487840844388,
+    "cost_constraint_pass_fraction": 0.020596590909090908,
+    "trace_columns": [
+      "t",
+      "x",
+      "y",
+      "vx",
+      "target_speed",
+      "steer",
+      "lateral",
+      "lap",
+      "actual_steer"
+    ],
+    "wall_s": 3.9968697150000025,
+    "scope": "Frozen main p60 + actual compiled main C++ PP patch; deterministic GT-input diagnostic, no ROS transport; first contact terminates; not official scoring."
+  },
+  {
+    "config": {
+      "method": "lp",
+      "K": 256,
+      "cutoff": 0.2,
+      "basis": 4,
+      "gap": true,
+      "profile": "main",
+      "base": "smooth"
+    },
+    "seed": 30105,
+    "requested_obstacles": 9,
+    "actual_obstacles_per_lap": [
+      9
+    ],
+    "sampling_config": {
+      "method": "spatial_lp",
+      "base": "smooth",
+      "cutoff": 0.2,
+      "basis": 4,
+      "length": 1.5
+    },
+    "fingerprints": {
+      "benchmark.py": "97fe486a735a9dba17eb266a47a6dcad8fcfe0778c852041230248dc8b8fc16f",
+      "native_controller.py": "4ae68baacbe8ae75ee3f3730b74544e9183ae60255ee41cbcff774222ac85cd4",
+      "native_pp.cpp": "02042f25e7f72f1ec79ec4ee1ef81e90b54a2d57db4ae4edbba22eaed8c9ac2f",
+      "release/mppi_planner/checkpoint.pt": "2375ecdf6a59665d32c61ae5d78a3c9d6c9ccb1c7ff19ee6b5b4ce71f8160db7",
+      "release/mppi_planner/config.yaml": "2584a71f7876b175c074278ed9e5054177eef56bc65a44b237b1f6dbedb7e959",
+      "native/libteam_pp.so": "9fa6e0314c6c90b4a21061f8031248cdf8c1c865da6c983fd70283d6b7864244",
+      "native/stack_master/config/NUC2/l1_params.yaml": "115e3fdef3ce2b6476e834ecd7135978019232e3ae15078d1f789cf0eda3011d",
+      "release/mppi_planner/mppi_sampling.py": "633cb242952efc7e5db4ef207a6afa859168b1d7cf9fee2695638030cb881900",
+      "release/mppi_planner/model.py": "eb98258dba962a8da98f21dce40b637b51e70c94da3ebfed4d88a5395e235646",
+      "release/mppi_planner/ros_node.py": "08648c15cfa17ac80ad18af3dbbbf43f6dc0fabd63ba46afec68ba22b8290c37",
+      "release/mppi_planner/gap_select.py": "ddb4c7c286d7754a4c0329ff62b852399393e8b6625a2ff1376c47c6002dcd0c",
+      "release/mppi_planner/pure_pursuit.py": "88d052a177a2f31c72cbd7175704a094d790e7e4e5e2c386d977ffd909f9373a",
+      "release/mppi_planner/planner.py": "80890cf543272ccace956ca464527e5ebaff2d2eb7524699f9354d491561d902",
+      "release/mppi_planner/environment.py": "78c00a566fb2e88988ecec1b899c8a71ab9c0a4721ddc4a6197864e8d7d6b5fb",
+      "release/mppi_noise/proximal.py": "0c85ab92883482f68ed8ee1c85aad8b13eb4fe1f7d326f18f8c7a7347ab41207",
+      "release/mppi_noise/sampling.py": "3f605965d4948d485390f5d9dd022fa3c3b79e07b0ea776375fbc94d7c12fa1f",
+      "release/mppi_noise/projection.py": "c3f934f20158d379cdc6756eee45b2611021048ff0a7fd632e2397f69bbab8f4",
+      "release/mppi_noise/__init__.py": "b4cc98c51cd583523ccd8a246b988a6124ef346dce0561b52b85c3425abf7cfe",
+      "release/mppi_noise/quasi.py": "dfcccfa703f6d3927c256b1ad2ce775c3a277fc40fb8a7cbcd47f5e55d9a1d95",
+      "release/mppi_noise/controller_cost.py": "4818eec6870696f11575587121ba6bf442239308610b3041f0f5cb488f0be17c"
+    },
+    "effective_cost": {
+      "lambda": 1.0,
+      "features": [
+        "raceline_lat",
+        "raceline_speed",
+        "collision",
+        "curvature",
+        "lat_accel",
+        "long_accel",
+        "smooth_theta",
+        "smooth_v",
+        "speed_reward"
+      ],
+      "weights": [
+        1.0,
+        1.0,
+        1.0,
+        5.0,
+        1.0,
+        1.0,
+        0.5,
+        0.20000000298023224,
+        2.0
+      ],
+      "bubble_radius": 0.2,
+      "collision_margin": 0.35,
+      "a_lat_max": 10.0,
+      "sigma_min_squared": [
+        0.0625,
+        0.25
+      ]
+    },
+    "lap_target": 20,
+    "completed_laps": 0,
+    "termination": "contact_wall",
+    "elapsed_sim_s": 17.490000000000002,
+    "lap_times_s": [],
+    "best_lap_s": null,
+    "mean_lap_s": null,
+    "mean_speed_mps": 1.6653129803328426,
+    "travel_m": 29.1502971046683,
+    "steer_rms_rad": 0.17089977112959545,
+    "steer_rate_rms_rad_s": 2.0017976283223744,
+    "steer_rate_p95_rad_s": 4.928223162252605,
+    "steer_total_variation_per_m": 0.6441953675805546,
+    "global_raceline_offset_rms_m": 0.7660346413940753,
+    "path_max_curvature_p50_p95": [
+      2.6793717309081226,
+      4.444547250749986
+    ],
+    "planned_speed_mean_mps": 3.8799874932425364,
+    "planning_ms": {
+      "p50": 6.417979500000115,
+      "p95": 7.825521850004691,
+      "max": 11.854029999994964
+    },
+    "cpp_ms_p95": 0.082856999982539,
+    "ess_mean": 2.3934471133777073,
+    "ess_normalized_mean": 0.00934940278663167,
+    "cost_constraint_pass_fraction": 0.021283482142857142,
+    "trace_columns": [
+      "t",
+      "x",
+      "y",
+      "vx",
+      "target_speed",
+      "steer",
+      "lateral",
+      "lap",
+      "actual_steer"
+    ],
+    "wall_s": 3.524751890999994,
+    "scope": "Frozen main p60 + actual compiled main C++ PP patch; deterministic GT-input diagnostic, no ROS transport; first contact terminates; not official scoring."
+  },
+  {
+    "config": {
+      "method": "laguerre",
+      "K": 256,
+      "cutoff": 0.2,
+      "basis": 4,
+      "gap": true,
+      "profile": "main",
+      "base": "smooth"
+    },
+    "seed": 30105,
+    "requested_obstacles": 9,
+    "actual_obstacles_per_lap": [
+      9
+    ],
+    "sampling_config": {
+      "method": "spatial_laguerre",
+      "base": "smooth",
+      "cutoff": 0.2,
+      "basis": 4,
+      "length": 1.5
+    },
+    "fingerprints": {
+      "benchmark.py": "97fe486a735a9dba17eb266a47a6dcad8fcfe0778c852041230248dc8b8fc16f",
+      "native_controller.py": "4ae68baacbe8ae75ee3f3730b74544e9183ae60255ee41cbcff774222ac85cd4",
+      "native_pp.cpp": "02042f25e7f72f1ec79ec4ee1ef81e90b54a2d57db4ae4edbba22eaed8c9ac2f",
+      "release/mppi_planner/checkpoint.pt": "2375ecdf6a59665d32c61ae5d78a3c9d6c9ccb1c7ff19ee6b5b4ce71f8160db7",
+      "release/mppi_planner/config.yaml": "2584a71f7876b175c074278ed9e5054177eef56bc65a44b237b1f6dbedb7e959",
+      "native/libteam_pp.so": "9fa6e0314c6c90b4a21061f8031248cdf8c1c865da6c983fd70283d6b7864244",
+      "native/stack_master/config/NUC2/l1_params.yaml": "115e3fdef3ce2b6476e834ecd7135978019232e3ae15078d1f789cf0eda3011d",
+      "release/mppi_planner/mppi_sampling.py": "633cb242952efc7e5db4ef207a6afa859168b1d7cf9fee2695638030cb881900",
+      "release/mppi_planner/model.py": "eb98258dba962a8da98f21dce40b637b51e70c94da3ebfed4d88a5395e235646",
+      "release/mppi_planner/ros_node.py": "08648c15cfa17ac80ad18af3dbbbf43f6dc0fabd63ba46afec68ba22b8290c37",
+      "release/mppi_planner/gap_select.py": "ddb4c7c286d7754a4c0329ff62b852399393e8b6625a2ff1376c47c6002dcd0c",
+      "release/mppi_planner/pure_pursuit.py": "88d052a177a2f31c72cbd7175704a094d790e7e4e5e2c386d977ffd909f9373a",
+      "release/mppi_planner/planner.py": "80890cf543272ccace956ca464527e5ebaff2d2eb7524699f9354d491561d902",
+      "release/mppi_planner/environment.py": "78c00a566fb2e88988ecec1b899c8a71ab9c0a4721ddc4a6197864e8d7d6b5fb",
+      "release/mppi_noise/proximal.py": "0c85ab92883482f68ed8ee1c85aad8b13eb4fe1f7d326f18f8c7a7347ab41207",
+      "release/mppi_noise/sampling.py": "3f605965d4948d485390f5d9dd022fa3c3b79e07b0ea776375fbc94d7c12fa1f",
+      "release/mppi_noise/projection.py": "c3f934f20158d379cdc6756eee45b2611021048ff0a7fd632e2397f69bbab8f4",
+      "release/mppi_noise/__init__.py": "b4cc98c51cd583523ccd8a246b988a6124ef346dce0561b52b85c3425abf7cfe",
+      "release/mppi_noise/quasi.py": "dfcccfa703f6d3927c256b1ad2ce775c3a277fc40fb8a7cbcd47f5e55d9a1d95",
+      "release/mppi_noise/controller_cost.py": "4818eec6870696f11575587121ba6bf442239308610b3041f0f5cb488f0be17c"
+    },
+    "effective_cost": {
+      "lambda": 1.0,
+      "features": [
+        "raceline_lat",
+        "raceline_speed",
+        "collision",
+        "curvature",
+        "lat_accel",
+        "long_accel",
+        "smooth_theta",
+        "smooth_v",
+        "speed_reward"
+      ],
+      "weights": [
+        1.0,
+        1.0,
+        1.0,
+        5.0,
+        1.0,
+        1.0,
+        0.5,
+        0.20000000298023224,
+        2.0
+      ],
+      "bubble_radius": 0.2,
+      "collision_margin": 0.35,
+      "a_lat_max": 10.0,
+      "sigma_min_squared": [
+        0.0625,
+        0.25
+      ]
+    },
+    "lap_target": 20,
+    "completed_laps": 0,
+    "termination": "contact_wall",
+    "elapsed_sim_s": 17.75,
+    "lap_times_s": [],
+    "best_lap_s": null,
+    "mean_lap_s": null,
+    "mean_speed_mps": 1.6702008832228175,
+    "travel_m": 29.670217463706056,
+    "steer_rms_rad": 0.17805795762037308,
+    "steer_rate_rms_rad_s": 1.8089229962036804,
+    "steer_rate_p95_rad_s": 4.12618185468712,
+    "steer_total_variation_per_m": 0.5394695376470644,
+    "global_raceline_offset_rms_m": 0.8230739482833445,
+    "path_max_curvature_p50_p95": [
+      2.6744700350530906,
+      4.706119879977892
+    ],
+    "planned_speed_mean_mps": 3.9027373159435435,
+    "planning_ms": {
+      "p50": 6.739428000003045,
+      "p95": 10.867402200017297,
+      "max": 39.87088400000971
+    },
+    "cpp_ms_p95": 0.08598775002042201,
+    "ess_mean": 3.954032096392672,
+    "ess_normalized_mean": 0.015445437876533874,
+    "cost_constraint_pass_fraction": 0.055930897887323944,
+    "trace_columns": [
+      "t",
+      "x",
+      "y",
+      "vx",
+      "target_speed",
+      "steer",
+      "lateral",
+      "lap",
+      "actual_steer"
+    ],
+    "wall_s": 3.9442662900000016,
+    "scope": "Frozen main p60 + actual compiled main C++ PP patch; deterministic GT-input diagnostic, no ROS transport; first contact terminates; not official scoring."
+  },
+  {
+    "config": {
+      "method": "controller_prox_warp",
+      "K": 256,
+      "cutoff": 0.2,
+      "basis": 4,
+      "gap": true,
+      "profile": "main",
+      "base": "smooth"
+    },
+    "seed": 30105,
+    "requested_obstacles": 9,
+    "actual_obstacles_per_lap": [
+      9
+    ],
+    "sampling_config": {
+      "method": "legacy",
+      "base": "smooth",
+      "cost_geometry": "cpp",
+      "include_mean": true,
+      "prior_mode": "proximal",
+      "prior_weight": 0.02,
+      "carry": true,
+      "reproject_group_hold": true
+    },
+    "fingerprints": {
+      "benchmark.py": "97fe486a735a9dba17eb266a47a6dcad8fcfe0778c852041230248dc8b8fc16f",
+      "native_controller.py": "4ae68baacbe8ae75ee3f3730b74544e9183ae60255ee41cbcff774222ac85cd4",
+      "native_pp.cpp": "02042f25e7f72f1ec79ec4ee1ef81e90b54a2d57db4ae4edbba22eaed8c9ac2f",
+      "release/mppi_planner/checkpoint.pt": "2375ecdf6a59665d32c61ae5d78a3c9d6c9ccb1c7ff19ee6b5b4ce71f8160db7",
+      "release/mppi_planner/config.yaml": "2584a71f7876b175c074278ed9e5054177eef56bc65a44b237b1f6dbedb7e959",
+      "native/libteam_pp.so": "9fa6e0314c6c90b4a21061f8031248cdf8c1c865da6c983fd70283d6b7864244",
+      "native/stack_master/config/NUC2/l1_params.yaml": "115e3fdef3ce2b6476e834ecd7135978019232e3ae15078d1f789cf0eda3011d",
+      "release/mppi_planner/mppi_sampling.py": "633cb242952efc7e5db4ef207a6afa859168b1d7cf9fee2695638030cb881900",
+      "release/mppi_planner/model.py": "eb98258dba962a8da98f21dce40b637b51e70c94da3ebfed4d88a5395e235646",
+      "release/mppi_planner/ros_node.py": "08648c15cfa17ac80ad18af3dbbbf43f6dc0fabd63ba46afec68ba22b8290c37",
+      "release/mppi_planner/gap_select.py": "ddb4c7c286d7754a4c0329ff62b852399393e8b6625a2ff1376c47c6002dcd0c",
+      "release/mppi_planner/pure_pursuit.py": "88d052a177a2f31c72cbd7175704a094d790e7e4e5e2c386d977ffd909f9373a",
+      "release/mppi_planner/planner.py": "80890cf543272ccace956ca464527e5ebaff2d2eb7524699f9354d491561d902",
+      "release/mppi_planner/environment.py": "78c00a566fb2e88988ecec1b899c8a71ab9c0a4721ddc4a6197864e8d7d6b5fb",
+      "release/mppi_noise/proximal.py": "0c85ab92883482f68ed8ee1c85aad8b13eb4fe1f7d326f18f8c7a7347ab41207",
+      "release/mppi_noise/sampling.py": "3f605965d4948d485390f5d9dd022fa3c3b79e07b0ea776375fbc94d7c12fa1f",
+      "release/mppi_noise/projection.py": "c3f934f20158d379cdc6756eee45b2611021048ff0a7fd632e2397f69bbab8f4",
+      "release/mppi_noise/__init__.py": "b4cc98c51cd583523ccd8a246b988a6124ef346dce0561b52b85c3425abf7cfe",
+      "release/mppi_noise/quasi.py": "dfcccfa703f6d3927c256b1ad2ce775c3a277fc40fb8a7cbcd47f5e55d9a1d95",
+      "release/mppi_noise/controller_cost.py": "4818eec6870696f11575587121ba6bf442239308610b3041f0f5cb488f0be17c"
+    },
+    "effective_cost": {
+      "lambda": 1.0,
+      "features": [
+        "raceline_lat",
+        "raceline_speed",
+        "collision",
+        "curvature",
+        "lat_accel",
+        "long_accel",
+        "smooth_theta",
+        "smooth_v",
+        "speed_reward"
+      ],
+      "weights": [
+        1.0,
+        1.0,
+        1.0,
+        5.0,
+        1.0,
+        1.0,
+        0.5,
+        0.20000000298023224,
+        2.0
+      ],
+      "bubble_radius": 0.2,
+      "collision_margin": 0.35,
+      "a_lat_max": 10.0,
+      "sigma_min_squared": [
+        0.0625,
+        0.25
+      ]
+    },
+    "lap_target": 20,
+    "completed_laps": 0,
+    "termination": "contact_wall",
+    "elapsed_sim_s": 9.8,
+    "lap_times_s": [],
+    "best_lap_s": null,
+    "mean_lap_s": null,
+    "mean_speed_mps": 2.5543779890232283,
+    "travel_m": 25.10370108542284,
+    "steer_rms_rad": 0.14528218247755378,
+    "steer_rate_rms_rad_s": 1.6850835023086321,
+    "steer_rate_p95_rad_s": 3.236784526028003,
+    "steer_total_variation_per_m": 0.27986866311277786,
+    "global_raceline_offset_rms_m": 0.40157943951161185,
+    "path_max_curvature_p50_p95": [
+      0.747913117110647,
+      3.02518733869704
+    ],
+    "planned_speed_mean_mps": 4.022850301800942,
+    "planning_ms": {
+      "p50": 7.82520399999953,
+      "p95": 10.66223650000353,
+      "max": 13.762294999992264
+    },
+    "cpp_ms_p95": 0.07858260000546122,
+    "ess_mean": 1.1991645736353738,
+    "ess_normalized_mean": 0.004684236615763179,
+    "cost_constraint_pass_fraction": 0.01167889030612245,
+    "trace_columns": [
+      "t",
+      "x",
+      "y",
+      "vx",
+      "target_speed",
+      "steer",
+      "lateral",
+      "lap",
+      "actual_steer"
+    ],
+    "wall_s": 2.3306906199999844,
+    "scope": "Frozen main p60 + actual compiled main C++ PP patch; deterministic GT-input diagnostic, no ROS transport; first contact terminates; not official scoring."
+  },
+  {
+    "config": {
+      "method": "controller_prox_lp",
+      "K": 256,
+      "cutoff": 0.2,
+      "basis": 4,
+      "gap": true,
+      "profile": "main",
+      "base": "smooth"
+    },
+    "seed": 30105,
+    "requested_obstacles": 9,
+    "actual_obstacles_per_lap": [
+      9
+    ],
+    "sampling_config": {
+      "method": "spatial_lp",
+      "base": "smooth",
+      "cost_geometry": "cpp",
+      "include_mean": true,
+      "prior_mode": "proximal",
+      "prior_weight": 0.02,
+      "carry": true,
+      "reproject_group_hold": true,
+      "cutoff": 0.2,
+      "order": 2,
+      "grid_step": 0.02
+    },
+    "fingerprints": {
+      "benchmark.py": "97fe486a735a9dba17eb266a47a6dcad8fcfe0778c852041230248dc8b8fc16f",
+      "native_controller.py": "4ae68baacbe8ae75ee3f3730b74544e9183ae60255ee41cbcff774222ac85cd4",
+      "native_pp.cpp": "02042f25e7f72f1ec79ec4ee1ef81e90b54a2d57db4ae4edbba22eaed8c9ac2f",
+      "release/mppi_planner/checkpoint.pt": "2375ecdf6a59665d32c61ae5d78a3c9d6c9ccb1c7ff19ee6b5b4ce71f8160db7",
+      "release/mppi_planner/config.yaml": "2584a71f7876b175c074278ed9e5054177eef56bc65a44b237b1f6dbedb7e959",
+      "native/libteam_pp.so": "9fa6e0314c6c90b4a21061f8031248cdf8c1c865da6c983fd70283d6b7864244",
+      "native/stack_master/config/NUC2/l1_params.yaml": "115e3fdef3ce2b6476e834ecd7135978019232e3ae15078d1f789cf0eda3011d",
+      "release/mppi_planner/mppi_sampling.py": "633cb242952efc7e5db4ef207a6afa859168b1d7cf9fee2695638030cb881900",
+      "release/mppi_planner/model.py": "eb98258dba962a8da98f21dce40b637b51e70c94da3ebfed4d88a5395e235646",
+      "release/mppi_planner/ros_node.py": "08648c15cfa17ac80ad18af3dbbbf43f6dc0fabd63ba46afec68ba22b8290c37",
+      "release/mppi_planner/gap_select.py": "ddb4c7c286d7754a4c0329ff62b852399393e8b6625a2ff1376c47c6002dcd0c",
+      "release/mppi_planner/pure_pursuit.py": "88d052a177a2f31c72cbd7175704a094d790e7e4e5e2c386d977ffd909f9373a",
+      "release/mppi_planner/planner.py": "80890cf543272ccace956ca464527e5ebaff2d2eb7524699f9354d491561d902",
+      "release/mppi_planner/environment.py": "78c00a566fb2e88988ecec1b899c8a71ab9c0a4721ddc4a6197864e8d7d6b5fb",
+      "release/mppi_noise/proximal.py": "0c85ab92883482f68ed8ee1c85aad8b13eb4fe1f7d326f18f8c7a7347ab41207",
+      "release/mppi_noise/sampling.py": "3f605965d4948d485390f5d9dd022fa3c3b79e07b0ea776375fbc94d7c12fa1f",
+      "release/mppi_noise/projection.py": "c3f934f20158d379cdc6756eee45b2611021048ff0a7fd632e2397f69bbab8f4",
+      "release/mppi_noise/__init__.py": "b4cc98c51cd583523ccd8a246b988a6124ef346dce0561b52b85c3425abf7cfe",
+      "release/mppi_noise/quasi.py": "dfcccfa703f6d3927c256b1ad2ce775c3a277fc40fb8a7cbcd47f5e55d9a1d95",
+      "release/mppi_noise/controller_cost.py": "4818eec6870696f11575587121ba6bf442239308610b3041f0f5cb488f0be17c"
+    },
+    "effective_cost": {
+      "lambda": 1.0,
+      "features": [
+        "raceline_lat",
+        "raceline_speed",
+        "collision",
+        "curvature",
+        "lat_accel",
+        "long_accel",
+        "smooth_theta",
+        "smooth_v",
+        "speed_reward"
+      ],
+      "weights": [
+        1.0,
+        1.0,
+        1.0,
+        5.0,
+        1.0,
+        1.0,
+        0.5,
+        0.20000000298023224,
+        2.0
+      ],
+      "bubble_radius": 0.2,
+      "collision_margin": 0.35,
+      "a_lat_max": 10.0,
+      "sigma_min_squared": [
+        0.0625,
+        0.25
+      ]
+    },
+    "lap_target": 20,
+    "completed_laps": 0,
+    "termination": "contact_wall",
+    "elapsed_sim_s": 10.56,
+    "lap_times_s": [],
+    "best_lap_s": null,
+    "mean_lap_s": null,
+    "mean_speed_mps": 2.7246881775920944,
+    "travel_m": 28.833629590665165,
+    "steer_rms_rad": 0.16707745788500986,
+    "steer_rate_rms_rad_s": 1.4277526082662702,
+    "steer_rate_p95_rad_s": 2.7562816497409095,
+    "steer_total_variation_per_m": 0.21166369591966155,
+    "global_raceline_offset_rms_m": 0.27890515464918847,
+    "path_max_curvature_p50_p95": [
+      0.6817613714493618,
+      2.381615404039724
+    ],
+    "planned_speed_mean_mps": 5.038252949714661,
+    "planning_ms": {
+      "p50": 7.842060499996251,
+      "p95": 9.532345749998683,
+      "max": 11.111593999999059
+    },
+    "cpp_ms_p95": 0.06979429999489639,
+    "ess_mean": 2.274962970670664,
+    "ess_normalized_mean": 0.008886574104182282,
+    "cost_constraint_pass_fraction": 0.006172612028301887,
+    "trace_columns": [
+      "t",
+      "x",
+      "y",
+      "vx",
+      "target_speed",
+      "steer",
+      "lateral",
+      "lap",
+      "actual_steer"
+    ],
+    "wall_s": 2.4439795959999913,
+    "scope": "Frozen main p60 + actual compiled main C++ PP patch; deterministic GT-input diagnostic, no ROS transport; first contact terminates; not official scoring."
+  },
+  {
+    "config": {
+      "method": "controller_prox_laguerre",
+      "K": 256,
+      "cutoff": 0.2,
+      "basis": 4,
+      "gap": true,
+      "profile": "main",
+      "base": "smooth"
+    },
+    "seed": 30105,
+    "requested_obstacles": 9,
+    "actual_obstacles_per_lap": [
+      9,
+      9,
+      8,
+      8
+    ],
+    "sampling_config": {
+      "method": "spatial_laguerre",
+      "base": "smooth",
+      "cost_geometry": "cpp",
+      "include_mean": true,
+      "prior_mode": "proximal",
+      "prior_weight": 0.02,
+      "carry": true,
+      "reproject_group_hold": true,
+      "basis": 4,
+      "length": 1.5
+    },
+    "fingerprints": {
+      "benchmark.py": "97fe486a735a9dba17eb266a47a6dcad8fcfe0778c852041230248dc8b8fc16f",
+      "native_controller.py": "4ae68baacbe8ae75ee3f3730b74544e9183ae60255ee41cbcff774222ac85cd4",
+      "native_pp.cpp": "02042f25e7f72f1ec79ec4ee1ef81e90b54a2d57db4ae4edbba22eaed8c9ac2f",
+      "release/mppi_planner/checkpoint.pt": "2375ecdf6a59665d32c61ae5d78a3c9d6c9ccb1c7ff19ee6b5b4ce71f8160db7",
+      "release/mppi_planner/config.yaml": "2584a71f7876b175c074278ed9e5054177eef56bc65a44b237b1f6dbedb7e959",
+      "native/libteam_pp.so": "9fa6e0314c6c90b4a21061f8031248cdf8c1c865da6c983fd70283d6b7864244",
+      "native/stack_master/config/NUC2/l1_params.yaml": "115e3fdef3ce2b6476e834ecd7135978019232e3ae15078d1f789cf0eda3011d",
+      "release/mppi_planner/mppi_sampling.py": "633cb242952efc7e5db4ef207a6afa859168b1d7cf9fee2695638030cb881900",
+      "release/mppi_planner/model.py": "eb98258dba962a8da98f21dce40b637b51e70c94da3ebfed4d88a5395e235646",
+      "release/mppi_planner/ros_node.py": "08648c15cfa17ac80ad18af3dbbbf43f6dc0fabd63ba46afec68ba22b8290c37",
+      "release/mppi_planner/gap_select.py": "ddb4c7c286d7754a4c0329ff62b852399393e8b6625a2ff1376c47c6002dcd0c",
+      "release/mppi_planner/pure_pursuit.py": "88d052a177a2f31c72cbd7175704a094d790e7e4e5e2c386d977ffd909f9373a",
+      "release/mppi_planner/planner.py": "80890cf543272ccace956ca464527e5ebaff2d2eb7524699f9354d491561d902",
+      "release/mppi_planner/environment.py": "78c00a566fb2e88988ecec1b899c8a71ab9c0a4721ddc4a6197864e8d7d6b5fb",
+      "release/mppi_noise/proximal.py": "0c85ab92883482f68ed8ee1c85aad8b13eb4fe1f7d326f18f8c7a7347ab41207",
+      "release/mppi_noise/sampling.py": "3f605965d4948d485390f5d9dd022fa3c3b79e07b0ea776375fbc94d7c12fa1f",
+      "release/mppi_noise/projection.py": "c3f934f20158d379cdc6756eee45b2611021048ff0a7fd632e2397f69bbab8f4",
+      "release/mppi_noise/__init__.py": "b4cc98c51cd583523ccd8a246b988a6124ef346dce0561b52b85c3425abf7cfe",
+      "release/mppi_noise/quasi.py": "dfcccfa703f6d3927c256b1ad2ce775c3a277fc40fb8a7cbcd47f5e55d9a1d95",
+      "release/mppi_noise/controller_cost.py": "4818eec6870696f11575587121ba6bf442239308610b3041f0f5cb488f0be17c"
+    },
+    "effective_cost": {
+      "lambda": 1.0,
+      "features": [
+        "raceline_lat",
+        "raceline_speed",
+        "collision",
+        "curvature",
+        "lat_accel",
+        "long_accel",
+        "smooth_theta",
+        "smooth_v",
+        "speed_reward"
+      ],
+      "weights": [
+        1.0,
+        1.0,
+        1.0,
+        5.0,
+        1.0,
+        1.0,
+        0.5,
+        0.20000000298023224,
+        2.0
+      ],
+      "bubble_radius": 0.2,
+      "collision_margin": 0.35,
+      "a_lat_max": 10.0,
+      "sigma_min_squared": [
+        0.0625,
+        0.25
+      ]
+    },
+    "lap_target": 20,
+    "completed_laps": 3,
+    "termination": "contact_obstacle",
+    "elapsed_sim_s": 55.660000000000004,
+    "lap_times_s": [
+      15.75,
+      15.07,
+      15.700000000000003
+    ],
+    "best_lap_s": 15.07,
+    "mean_lap_s": 15.506666666666668,
+    "mean_speed_mps": 3.142423603191859,
+    "travel_m": 174.89941512910278,
+    "steer_rms_rad": 0.1556033917992308,
+    "steer_rate_rms_rad_s": 0.8226956574228358,
+    "steer_rate_p95_rad_s": 1.4292938337420347,
+    "steer_total_variation_per_m": 0.13741023469894256,
+    "global_raceline_offset_rms_m": 0.29893773180247024,
+    "path_max_curvature_p50_p95": [
+      0.5151748367334181,
+      1.6487170000272284
+    ],
+    "planned_speed_mean_mps": 6.113650626939332,
+    "planning_ms": {
+      "p50": 8.094743499995616,
+      "p95": 11.20587015000751,
+      "max": 25.09200599999417
+    },
+    "cpp_ms_p95": 0.08960269999818134,
+    "ess_mean": 7.165693866714327,
+    "ess_normalized_mean": 0.02799099166685284,
+    "cost_constraint_pass_fraction": 0.020751514811490127,
+    "trace_columns": [
+      "t",
+      "x",
+      "y",
+      "vx",
+      "target_speed",
+      "steer",
+      "lateral",
+      "lap",
+      "actual_steer"
+    ],
+    "wall_s": 13.493161913000023,
+    "scope": "Frozen main p60 + actual compiled main C++ PP patch; deterministic GT-input diagnostic, no ROS transport; first contact terminates; not official scoring."
+  }
+]

@@ -1,0 +1,7 @@
+# 양진우: 공간 Butterworth 상관구조, 기존 smooth의 링별 분산 보존
+method: spatial_lp
+base: smooth
+cutoff_theta: 0.2  # cycles/m, 시간 단위 Hz가 아님
+cutoff_speed: 0.2
+order: 2
+grid_step: 0.02

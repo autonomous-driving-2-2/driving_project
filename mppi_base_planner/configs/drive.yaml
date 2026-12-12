@@ -1,0 +1,50 @@
+# 주행 설정 (ROS 노드·gym 평가 기본값). 모델 = checkpoint.pt (t227, 9000 반복 중 7000 번째).
+# t227 학습 설정 (train_t227.yaml) 에서 주행 때만 바꾼 값: raceline_lat 6, collision 20, a_lat_max 18,
+# 샘플링 mixbs5_vshift + σθ 하한 0.25, 묶음 선택 유지 보너스 200.
+planner:
+  n_rings: 10             # 링 반지름 r_i = r0 · ratio^i (0.4 ~ 4.24 m)
+  r0: 0.4
+  ratio: 1.3
+  k_raceline: 16          # 입력 레이스라인 점 수 (라이다 기준 -0.5 m 부터 0.5 m 간격)
+  rl_spacing: 0.5
+  rl_start: -0.5
+  theta_max: 1.5708
+  v_max: 12
+  K_eval: 128             # MPPI 샘플 수
+  noise: mixbs5_vshift    # 절반 smooth_vshift + 절반 B-spline (제어점 5)
+  sigma_min: [0.25, 0.5]  # 샘플링 σ 하한 (θ, v)
+  gap: {jump: 0.3, hold_bonus: 200.0}
+  gap_fill: {width: 0.4, jump: 0.3}   # 라이다에서 이 폭보다 좁은 틈 메우기 (차폭 0.31 + 여유, width 0 = 끔) → planner.fill_narrow_gaps
+cost:
+  lam: 2.0
+  weights:
+    raceline_lat: 6.0
+    raceline_speed: 1.0
+    collision: 20.0
+    curvature: 5.0
+    lat_accel: 2.5
+    long_accel: 1.0
+    smooth_theta: 1.0
+    smooth_v: 0.2
+    speed_reward: 50.0
+  params:
+    bubble_radius: 0.3
+    block_cost: 100.0
+    collision_margin: 0.6
+    collision_v_ref: 10.0
+    collision_a: 1.0
+    kappa_min_r: 0.8
+    kappa_min_seg: 0.25
+    near_arc_weight: 10.0
+    raceline_speed_scale: 1.1
+    kappa_max: 1.16
+    a_lat_max: 18.0
+    a_max: 1000.0
+cpp_pp:                   # gym 평가용 C++ PP 포트 값 (ROS 는 race_stack 의 PP 설정을 씀)
+  lat_err_coeff: 0.0
+  brake_decel: 9.51
+  m_l1: 0.33
+  max_lat_acc: 30.0
+  speed_lookahead: 0.2
+track:
+  map_name: hyhall12

@@ -1,0 +1,5 @@
+# 양진우: 연속 공간 Laguerre 섭동. 원 논문의 시간 기반 제어기는 아님
+method: spatial_laguerre
+base: smooth
+basis: 4  # 채널당 4개, smooth 기준 총 잠재 차원 8개
+length: 1.5  # m

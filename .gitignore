@@ -7,12 +7,12 @@ race_stack/
 tuning/instances/
 tuning/results/
 tuning/view/*
-!tuning/view/pp_tln/
 tuning/STOP
 
-# 체크포인트는 실행용 하나만
+# 체크포인트는 실행용만 (플래너 checkpoint.pt, 컨트롤러 share_student/)
 *.pt
-!mppi_planner/checkpoint.pt
+!mppi_base_planner/checkpoint.pt
+!share_student/*.pt
 
 # 캐시·로그
 __pycache__/
@@ -24,5 +24,17 @@ roslog/
 # 내부 문서·메모는 공유하지 않음 (루트 README만)
 *.md
 !/README.md
-!/tln_planner/README.md
 tuning/specs/
+
+# Controller experiment raw data and local rollback snapshots
+# Compact result tables, change history, tests and run instructions are shared.
+controller_changes/results/
+controller_changes/before_*/
+controller_changes/desktop_before_speed.txt
+controller_changes/*.npz
+controller_changes/stall.png
+controller_changes/stalled_input_*.json
+
+# lab PC runs (lab/setup_lab.sh, lab/run_lab.sh)
+.lab/
+lab/results/

@@ -1,0 +1,142 @@
+[
+  {
+    "version": "ctrl_speed_v1_lat6",
+    "status": "completed",
+    "laps": 3,
+    "collisions": 0,
+    "mean_lap": 25.049999999999997,
+    "lap_times": [
+      25.301,
+      24.799
+    ],
+    "peak_actual": 3.350781170907454,
+    "peak_command": 3.6293673515319824,
+    "parameters": {
+      "max_speed": "6.0",
+      "max_lat_acc": "6.0",
+      "replan_speed": "true",
+      "max_acceleration": "4.0",
+      "max_braking": "4.0",
+      "horizon": "40",
+      "allow_recovery": "true",
+      "map_yaml": "$(find-pkg-prefix stack_master)/../../stack_master/maps/$(var map_name)/$(var map_name).yaml"
+    }
+  },
+  {
+    "version": "ctrl_speed_v2_lat8",
+    "status": "completed",
+    "laps": 3,
+    "collisions": 0,
+    "mean_lap": 20.966,
+    "lap_times": [
+      18.931,
+      23.001
+    ],
+    "peak_actual": 3.725023013696839,
+    "peak_command": 4.2770586013793945,
+    "parameters": {
+      "max_speed": "6.0",
+      "max_lat_acc": "8.0",
+      "replan_speed": "true",
+      "max_acceleration": "6.0",
+      "max_braking": "5.0",
+      "horizon": "32",
+      "allow_recovery": "true",
+      "map_yaml": "$(find-pkg-prefix stack_master)/../../stack_master/maps/$(var map_name)/$(var map_name).yaml"
+    }
+  },
+  {
+    "version": "ctrl_speed_v3_lat95",
+    "status": "completed",
+    "laps": 3,
+    "collisions": 0,
+    "mean_lap": 19.299500000000002,
+    "lap_times": [
+      18.46,
+      20.139
+    ],
+    "peak_actual": 3.9014304909022024,
+    "peak_command": 4.391060829162598,
+    "parameters": {
+      "max_speed": "6.0",
+      "max_lat_acc": "9.5",
+      "replan_speed": "true",
+      "max_acceleration": "6.0",
+      "max_braking": "5.0",
+      "horizon": "32",
+      "allow_recovery": "true",
+      "map_yaml": "$(find-pkg-prefix stack_master)/../../stack_master/maps/$(var map_name)/$(var map_name).yaml"
+    }
+  },
+  {
+    "version": "ctrl_speed_v3_repeat5",
+    "status": "completed",
+    "laps": 5,
+    "collisions": 0,
+    "mean_lap": 20.56825,
+    "lap_times": [
+      19.977,
+      21.089,
+      18.719,
+      22.488
+    ],
+    "peak_actual": 3.9675381085806944,
+    "peak_command": 4.449736595153809,
+    "parameters": {
+      "max_speed": "6.0",
+      "max_lat_acc": "9.5",
+      "replan_speed": "true",
+      "max_acceleration": "6.0",
+      "max_braking": "5.0",
+      "horizon": "32",
+      "allow_recovery": "true",
+      "map_yaml": "$(find-pkg-prefix stack_master)/../../stack_master/maps/$(var map_name)/$(var map_name).yaml"
+    }
+  },
+  {
+    "version": "ctrl_speed_v4_acc8",
+    "status": "completed",
+    "laps": 5,
+    "collisions": 0,
+    "mean_lap": 21.308,
+    "lap_times": [
+      21.194,
+      18.27,
+      21.023,
+      24.745
+    ],
+    "peak_actual": 4.058361282063313,
+    "peak_command": 4.652552604675293,
+    "parameters": {
+      "max_speed": "6.0",
+      "max_lat_acc": "9.5",
+      "replan_speed": "true",
+      "max_acceleration": "8.0",
+      "max_braking": "7.0",
+      "horizon": "32",
+      "allow_recovery": "true",
+      "map_yaml": "$(find-pkg-prefix stack_master)/../../stack_master/maps/$(var map_name)/$(var map_name).yaml"
+    }
+  },
+  {
+    "version": "ctrl_speed_v5_samples512",
+    "status": "collision",
+    "laps": 0,
+    "collisions": 1,
+    "mean_lap": null,
+    "lap_times": [],
+    "peak_actual": 3.878676652410277,
+    "peak_command": 4.406800746917725,
+    "parameters": {
+      "max_speed": "6.0",
+      "max_lat_acc": "9.5",
+      "replan_speed": "true",
+      "max_acceleration": "6.0",
+      "max_braking": "5.0",
+      "samples": "512",
+      "horizon": "32",
+      "allow_recovery": "true",
+      "map_yaml": "$(find-pkg-prefix stack_master)/../../stack_master/maps/$(var map_name)/$(var map_name).yaml"
+    }
+  }
+]

@@ -1,0 +1,206 @@
+[
+  {
+    "version": "kinematic_v1",
+    "status": "stalled",
+    "laps": 1,
+    "collisions": 0,
+    "mean_lap": null,
+    "lap_times": [],
+    "peak_actual": 4.732257838201946,
+    "peak_command": 5.932921886444092,
+    "parameters": {
+      "max_speed": "6.0",
+      "max_lat_acc": "9.5",
+      "replan_speed": "true",
+      "max_acceleration": "6.0",
+      "max_braking": "5.0",
+      "samples": "256",
+      "horizon": "32",
+      "map_yaml": "$(find-pkg-prefix stack_master)/../../stack_master/maps/$(var map_name)/$(var map_name).yaml"
+    },
+    "min_command_speed": 0.0,
+    "min_actual_speed": 0.0,
+    "negative_command_samples": 0,
+    "reverse_motion_samples": 0
+  },
+  {
+    "version": "kinematic_v2_lattice",
+    "status": "stalled",
+    "laps": 3,
+    "collisions": 0,
+    "mean_lap": 21.261499999999998,
+    "lap_times": [
+      20.369,
+      22.154
+    ],
+    "peak_actual": 3.698766691184674,
+    "peak_command": 4.206099033355713,
+    "parameters": {
+      "max_speed": "6.0",
+      "max_lat_acc": "6.0",
+      "replan_speed": "true",
+      "max_acceleration": "4.0",
+      "max_braking": "4.0",
+      "samples": "256",
+      "horizon": "40",
+      "map_yaml": "$(find-pkg-prefix stack_master)/../../stack_master/maps/$(var map_name)/$(var map_name).yaml"
+    },
+    "min_command_speed": 0.0,
+    "min_actual_speed": 0.0,
+    "negative_command_samples": 0,
+    "reverse_motion_samples": 0
+  },
+  {
+    "version": "kinematic_v3_servo",
+    "status": "stalled",
+    "laps": 4,
+    "collisions": 0,
+    "mean_lap": 19.731666666666666,
+    "lap_times": [
+      19.52,
+      18.74,
+      20.935
+    ],
+    "peak_actual": 4.1812704135279635,
+    "peak_command": 4.499419212341309,
+    "parameters": {
+      "max_speed": "6.0",
+      "max_lat_acc": "6.0",
+      "replan_speed": "true",
+      "max_acceleration": "4.0",
+      "max_braking": "4.0",
+      "samples": "256",
+      "horizon": "40",
+      "map_yaml": "$(find-pkg-prefix stack_master)/../../stack_master/maps/$(var map_name)/$(var map_name).yaml"
+    },
+    "min_command_speed": 0.0,
+    "min_actual_speed": 0.0,
+    "negative_command_samples": 0,
+    "reverse_motion_samples": 0
+  },
+  {
+    "version": "kinematic_v4_clearance",
+    "status": "stalled",
+    "laps": 0,
+    "collisions": 0,
+    "mean_lap": null,
+    "lap_times": [],
+    "peak_actual": 3.505300137251732,
+    "peak_command": 3.6385130882263184,
+    "parameters": {
+      "max_speed": "6.0",
+      "max_lat_acc": "6.0",
+      "replan_speed": "true",
+      "max_acceleration": "4.0",
+      "max_braking": "4.0",
+      "samples": "256",
+      "clearance_speed_gain": "5.0",
+      "path_weight": "50.0",
+      "heading_weight": "10.0",
+      "horizon": "40",
+      "map_yaml": "$(find-pkg-prefix stack_master)/../../stack_master/maps/$(var map_name)/$(var map_name).yaml"
+    },
+    "min_command_speed": 0.0,
+    "min_actual_speed": 0.0,
+    "negative_command_samples": 0,
+    "reverse_motion_samples": 0
+  },
+  {
+    "version": "kinematic_v5_gt",
+    "status": "completed",
+    "laps": 5,
+    "collisions": 0,
+    "mean_lap": 20.436999999999998,
+    "lap_times": [
+      22.433,
+      20.632,
+      18.03,
+      20.653
+    ],
+    "peak_actual": 4.20333000655303,
+    "peak_command": 4.449398040771484,
+    "parameters": {
+      "max_speed": "6.0",
+      "max_lat_acc": "6.0",
+      "replan_speed": "true",
+      "max_acceleration": "4.0",
+      "max_braking": "4.0",
+      "samples": "256",
+      "clearance_speed_gain": "0.0",
+      "path_weight": "30.0",
+      "heading_weight": "3.0",
+      "odom_topic": "/car_state/odom_GT",
+      "estimate_slip_from_pose": "true",
+      "horizon": "40",
+      "map_yaml": "$(find-pkg-prefix stack_master)/../../stack_master/maps/$(var map_name)/$(var map_name).yaml"
+    },
+    "min_command_speed": 0.0,
+    "min_actual_speed": 0.0,
+    "negative_command_samples": 0,
+    "reverse_motion_samples": 0
+  },
+  {
+    "version": "kinematic_v6_lat8",
+    "status": "stalled",
+    "laps": 4,
+    "collisions": 0,
+    "mean_lap": 16.998,
+    "lap_times": [
+      15.77,
+      19.074,
+      16.15
+    ],
+    "peak_actual": 4.227723944115478,
+    "peak_command": 4.471008777618408,
+    "parameters": {
+      "max_speed": "6.0",
+      "max_lat_acc": "8.0",
+      "replan_speed": "true",
+      "max_acceleration": "4.0",
+      "max_braking": "4.0",
+      "samples": "256",
+      "clearance_speed_gain": "0.0",
+      "path_weight": "30.0",
+      "heading_weight": "3.0",
+      "odom_topic": "/car_state/odom_GT",
+      "estimate_slip_from_pose": "true",
+      "horizon": "40",
+      "map_yaml": "$(find-pkg-prefix stack_master)/../../stack_master/maps/$(var map_name)/$(var map_name).yaml"
+    },
+    "min_command_speed": 0.0,
+    "min_actual_speed": 0.0,
+    "negative_command_samples": 0,
+    "reverse_motion_samples": 0
+  },
+  {
+    "version": "kinematic_v7_lat7",
+    "status": "collision",
+    "laps": 2,
+    "collisions": 1,
+    "mean_lap": 25.285,
+    "lap_times": [
+      25.285
+    ],
+    "peak_actual": 3.8334180602463426,
+    "peak_command": 4.016211032867432,
+    "parameters": {
+      "max_speed": "6.0",
+      "max_lat_acc": "7.0",
+      "replan_speed": "true",
+      "max_acceleration": "4.0",
+      "max_braking": "4.0",
+      "samples": "256",
+      "clearance_speed_gain": "0.0",
+      "path_weight": "30.0",
+      "heading_weight": "3.0",
+      "odom_topic": "/car_state/odom_GT",
+      "estimate_slip_from_pose": "true",
+      "horizon": "40",
+      "map_yaml": "$(find-pkg-prefix stack_master)/../../stack_master/maps/$(var map_name)/$(var map_name).yaml"
+    },
+    "min_command_speed": 0.0,
+    "min_actual_speed": 0.0,
+    "negative_command_samples": 0,
+    "reverse_motion_samples": 0
+  }
+]

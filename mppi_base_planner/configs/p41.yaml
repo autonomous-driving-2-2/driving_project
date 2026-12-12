@@ -1,8 +1,0 @@
-# p41: planner 기준 속도 = 레이스라인 (사용자 2026-10-24: PID 역산 같은 controller 꼼수 대신 planner/cost로 속도)
-# p32 설정 위에 겹쳐 씀. PP는 기본(경로 앞 지점 속도를 그대로 명령).
-cost:
-  params:
-    a_max: 1000.0            # 가속은 벌하지 않음: 가까운 링 속도 = "가고 싶은 속도" → PP가 그대로 명령해 최대 가속
-                             # (감속 한계 a_brake 9.51 은 유지: 못 멈추는 경로는 막음)
-train:
-  warm_speed_scale: 1.0      # warm start 목표 속도도 레이스라인 그대로

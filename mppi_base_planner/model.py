@@ -1,16 +1,14 @@
-"""Polar-ring path policy.
+"""극좌표 링 경로 모델.
 
-LiDAR (90 beams) -> 1D CNN -> z
-x = [ego vx, vy, ax, ay | last 3 speed/steer commands | k raceline points (x, y, v) in ego frame]
-[z, x] -> MLP -> per ring i (i = 1..n): mean and variance of (theta_i, v_i)
+라이다 90 빔 → 1D CNN → z
+x = [최근 명령 3 개 (속도, 조향) | 차 기준 레이스라인 k 점 (x, y, v)]
+[z, x] → MLP → 링 i 마다 (θ_i, v_i) 의 평균·분산
 
-Ring i has a fixed radius r_i (exponential spacing, chosen outside the model); the path point on it is
-(r_i cos theta_i, r_i sin theta_i) with target speed v_i.
+링 i 의 반지름 r_i 는 고정 (지수 간격, 모델 밖에서 정함). 경로 점 = (r_i cos θ_i, r_i sin θ_i), 목표 속도 v_i.
 """
 
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 
 
 class LidarEncoder(nn.Module):
@@ -27,7 +25,7 @@ class LidarEncoder(nn.Module):
         self.fc = nn.Sequential(nn.Flatten(), nn.Linear(flat, z_dim), nn.ReLU())
 
     def forward(self, scan: torch.Tensor) -> torch.Tensor:
-        # scan: (B, n_beams) ranges in metres
+        # scan: (B, n_beams) 거리 [m]
         s = scan.clamp(0.0, self.max_range) / self.max_range
         return self.fc(self.conv(s.unsqueeze(1)))
 
@@ -40,7 +38,7 @@ class PolarPathPolicy(nn.Module):
         self.n_rings, self.k_raceline, self.n_hist = n_rings, k_raceline, n_hist
         self.theta_max, self.v_max = theta_max, v_max
         self.log_std_min, self.log_std_max = log_std_min, log_std_max
-        self.x_dim = 4 + 2 * n_hist + 3 * k_raceline #4 = ego vx, vy, ax, ay; 2*n_hist = last n_hist speed/steer commands; 3*k_raceline = k raceline points (x, y, v) in ego frame
+        self.x_dim = 2 * n_hist + 3 * k_raceline
         self.encoder = LidarEncoder(n_beams, z_dim)
         self.mlp = nn.Sequential(
             nn.Linear(z_dim + self.x_dim, hidden), nn.ReLU(),
@@ -49,14 +47,12 @@ class PolarPathPolicy(nn.Module):
         self.mean_head = nn.Linear(hidden, n_rings * 2)
         self.log_std_head = nn.Linear(hidden, n_rings * 2)
 
-    def build_x(self, ego_vel: torch.Tensor, ego_acc: torch.Tensor, cmd_hist: torch.Tensor,
-                raceline: torch.Tensor) -> torch.Tensor:
-        # ego_vel, ego_acc: (B, 2) body-frame x/y; cmd_hist: (B, n_hist, 2) (speed, steer), oldest first;
-        # raceline: (B, k, 3) (x, y, v) in the ego frame
-        return torch.cat([ego_vel, ego_acc, cmd_hist.flatten(1), raceline.flatten(1)], dim=-1)
+    def build_x(self, cmd_hist: torch.Tensor, raceline: torch.Tensor) -> torch.Tensor:
+        """cmd_hist (B, n_hist, 2) (속도, 조향) 오래된 것부터, raceline (B, k, 3) — 둘 다 정규화된 값."""
+        return torch.cat([cmd_hist.flatten(1), raceline.flatten(1)], dim=-1)
 
     def forward(self, scan: torch.Tensor, x: torch.Tensor):
-        """Returns mean, var: (B, n_rings, 2) with [..., 0] = theta (rad), [..., 1] = v (m/s)."""
+        """→ mean, var (B, n_rings, 2): [..., 0] = θ [rad] (|θ| < theta_max), [..., 1] = v [m/s] (0 ~ v_max)."""
         h = self.mlp(torch.cat([self.encoder(scan), x], dim=-1))
         raw = self.mean_head(h).view(-1, self.n_rings, 2)
         theta = self.theta_max * torch.tanh(raw[..., 0])
