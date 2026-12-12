@@ -91,7 +91,11 @@ class MppiPlannerNode:
         node.create_subscription(AckermannDriveStamped, a.drive_topic, self.on_drive, 10)
         self.wp_pub = node.create_publisher(WpntArray, "/local_waypoints", 10)
         self.mk_pub = node.create_publisher(MarkerArray, "/mppi_planner/markers", 10)
-        node.create_timer(self.world.dt, self.tick)
+        # 주기: --rate [Hz] (기본 = 학습 control_dt, 20 Hz). 더 빨리 돌려도 명령 이력 (모델 입력) 은 학습 때처럼
+        # control_dt 간격으로만 쌓는다 (이력 3 개 = 150 ms 범위 유지).
+        self.period = 1.0 / a.rate if a.rate and a.rate > 0 else self.world.dt
+        self.hist_t = None
+        node.create_timer(self.period, self.tick)
 
     # ------------------------------------------------------------ callbacks
     def on_scan(self, m: LaserScan):
@@ -132,7 +136,9 @@ class MppiPlannerNode:
             self.node.get_logger().error(str(exc), throttle_duration_sec=2.0)
             return
         self.wp_pub.publish(to_msg(wp, self.node.get_clock().now().to_msg()))
-        self.hist.append(self.last_command)
+        if self.hist_t is None or t0 - self.hist_t >= self.world.dt - 0.25 * self.period:
+            self.hist.append(self.last_command)
+            self.hist_t = t0
         self.lat_ms.append((time.perf_counter() - t0) * 1e3)
         self.publish_markers(xy, speeds)
         self.n_tick += 1
@@ -199,6 +205,7 @@ def main():
     ap.add_argument("--drive-topic", default="/drive")
     ap.add_argument("--samples", type=int, default=32, help="RViz 에 그릴 샘플 경로 수 (0 = 안 그림)")
     ap.add_argument("--threads", type=int, default=2)
+    ap.add_argument("--rate", type=float, default=0.0, help="플래너 주기 [Hz] (0 = 학습 control_dt, 20 Hz)")
     a = ap.parse_args()
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
     rclpy.init()

@@ -27,14 +27,48 @@ FIXED_COST_PARAMS = {"dyn_power": 1.0, "kappa_mode": "robust", "accel_dist": "ra
                      "speed_reward_mask": -1}
 
 
+def fill_narrow_gaps(scan: np.ndarray, angles: np.ndarray, width: float, jump: float) -> np.ndarray:
+    """라이다 (N,) 에서 차보다 좁은 틈을 메운다.
+    이웃 빔 거리가 jump 넘게 튀는 곳 = 물체 끝 (틈 시작). 그 끝점 p_i 에서 틈 건너편으로 빔을 따라가며
+    처음으로 p_i 와 거리 (코사인 법칙) 가 width 보다 가까운 점 p_j 를 찾고, 있으면 그 사이 빔을
+    두 끝점을 잇는 선분까지 거리로 바꾼다 (원래보다 가까워질 때만). width 이상 벌어진 틈은 그대로 둔다."""
+    r = np.asarray(scan, dtype=np.float64)
+    n = len(r)
+    u = np.stack([np.cos(angles), np.sin(angles)], -1)
+    p = r[:, None] * u
+    out = r.copy()
+
+    def fill(i, j):
+        e = p[j] - p[i]
+        k = np.arange(i + 1, j)
+        den = u[k, 0] * e[1] - u[k, 1] * e[0]                 # 빔 k 와 선분 i–j 의 교점 거리 t = (p_i × e) / (u_k × e)
+        t = (p[i, 0] * e[1] - p[i, 1] * e[0]) / np.where(np.abs(den) < 1e-9, np.nan, den)
+        ok = np.isfinite(t) & (t > 0)
+        out[k[ok]] = np.minimum(out[k[ok]], t[ok])
+
+    dr = np.diff(r)
+    for i in np.flatnonzero(dr > jump):                      # 왼쪽 끝 (i 가까움, i+1 멂) → 오른쪽으로 찾기
+        js = np.arange(i + 2, n)
+        hit = js[np.linalg.norm(p[js] - p[i], axis=1) < width]
+        if hit.size:
+            fill(i, hit[0])
+    for j in np.flatnonzero(dr < -jump) + 1:                 # 오른쪽 끝 (j 가까움, j-1 멂) → 왼쪽으로 찾기
+        is_ = np.arange(0, j - 1)
+        hit = is_[np.linalg.norm(p[is_] - p[j], axis=1) < width]
+        if hit.size:
+            fill(hit[-1], j)
+    return out.astype(np.asarray(scan).dtype)
+
+
 class Planner:
     def __init__(self, model, cost, log_lam, K: int, sigma_min=None, noise: str = "mixbs5_vshift",
-                 selector: GapSelector | None = None, device: str = "cpu", seed: int = 0):
+                 selector: GapSelector | None = None, device: str = "cpu", seed: int = 0, gap_fill=None):
         self.device = torch.device(device)                 # 모델·cost 계산 장치 (관측 정규화·묶기는 CPU)
         self.model, self.cost = model.to(self.device), cost.to(self.device)
         self.log_lam, self.K, self.noise, self.selector = log_lam, K, noise, selector
         self.var_min = None if sigma_min is None else torch.tensor(sigma_min, dtype=torch.float32) ** 2
         self.gen = torch.Generator(device=self.device).manual_seed(seed)
+        self.gap_fill = gap_fill if gap_fill and gap_fill.get("width", 0) > 0 else None   # {width, jump}: 좁은 틈 메우기
         self.last = None
 
     def reset(self):
@@ -50,7 +84,13 @@ class Planner:
         mean, var = self.model(scan_in.to(dev), x_in.to(dev))
         if self.var_min is not None:
             var = torch.maximum(var, self.var_min.to(dev))   # 샘플링 σ 하한 (MPPI 탐색 폭 유지)
-        ctx = {k: v.to(dev) for k, v in cost_ctx(b).items()}
+        ctx = cost_ctx(b)
+        if self.gap_fill is not None:                        # cost·묶음 나누기만 메운 라이다 (모델 입력은 원래 라이다)
+            ang = self.cost.beam_angles.cpu().numpy()
+            sc = ctx["scan"].cpu().numpy()
+            ctx["scan"] = torch.as_tensor(np.stack([fill_narrow_gaps(s, ang, self.gap_fill["width"], self.gap_fill.get("jump", 0.3))
+                                                    for s in sc]))
+        ctx = {k: v.to(dev) for k, v in ctx.items()}
         lam = self.log_lam.exp()
         path, samples, costs, w = sample_and_average(mean, var, self.K, ctx, self.cost, lam,
                                                      generator=self.gen, noise=self.noise)
@@ -160,7 +200,7 @@ def make_planner(cfg: dict, model, cost, log_lam, world: World, device: str = "c
     gap = pc.get("gap")
     sel = GapSelector(cost.radii, world.beam_angles, gap.get("jump", 0.3), gap.get("hold_bonus", 200.0)) if gap else None
     return Planner(model, cost, log_lam, pc["K_eval"], sigma_min=pc.get("sigma_min"), noise=pc["noise"],
-                   selector=sel, device=device, seed=seed)
+                   selector=sel, device=device, seed=seed, gap_fill=pc.get("gap_fill"))
 
 
 def load_planner(config, checkpoint, map_name: str | None = None, overrides=(), device: str = "cpu"):

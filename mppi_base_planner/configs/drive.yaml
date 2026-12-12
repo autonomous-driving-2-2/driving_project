@@ -14,6 +14,7 @@ planner:
   noise: mixbs5_vshift    # 절반 smooth_vshift + 절반 B-spline (제어점 5)
   sigma_min: [0.25, 0.5]  # 샘플링 σ 하한 (θ, v)
   gap: {jump: 0.3, hold_bonus: 200.0}
+  gap_fill: {width: 0.4, jump: 0.3}   # 라이다에서 이 폭보다 좁은 틈 메우기 (차폭 0.31 + 여유, width 0 = 끔) → planner.fill_narrow_gaps
 cost:
   lam: 2.0
   weights:

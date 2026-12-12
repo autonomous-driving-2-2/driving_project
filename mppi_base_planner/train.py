@@ -27,17 +27,18 @@ import torch
 import torch.nn as nn
 import yaml
 
-from closed_loop import PlannerEnv, collect, evaluate, make_pp, summary_line
+from closed_loop import PlannerEnv, _reset_all, act, collect, evaluate, make_pp, summary_line
 from gap_select import batch_group_targets
-from planner import ROOT, build, load_cfg, make_planner, make_world, set_key
+from planner import ROOT, build, fill_narrow_gaps, load_cfg, make_planner, make_world, set_key
 from mppi_sampling import sample_noise
 from sim.obstacles import boxes_to_tensor, min_clearance_to_boxes
 from world import World, cost_ctx, model_inputs, stack_obs
 
 
 # ------------------------------------------------------------------------------ 풀
-def make_pool(world: World, n: int, seed: int, tc: dict) -> dict:
-    """무작위 시작 상태 n 개. 장애물 배치 하나당 per_layout 개, ahead_prob 확률로 장애물 ahead_range m 앞."""
+def make_pool(world: World, n: int, seed: int, tc: dict, hard=None) -> dict:
+    """무작위 시작 상태 n 개. 장애물 배치 하나당 per_layout 개, ahead_prob 확률로 장애물 ahead_range m 앞.
+    hard = (고정 배치, 고른 배치, 설정) 이면 좁은 배치 풀: 배치는 그 목록에서, 상태는 늘 붙은 두 장애물 앞."""
     rl = world.raceline
     rng = np.random.default_rng(seed)
     env = PlannerEnv(world, seed=seed)
@@ -47,15 +48,21 @@ def make_pool(world: World, n: int, seed: int, tc: dict) -> dict:
     layout = None
     while len(rows) < n:
         if len(rows) % tc["per_layout"] == 0 or layout is None:
-            layout = sampler.sample()
+            if hard is None:
+                layout = sampler.sample()
+                bt, bm = boxes_to_tensor([layout.boxes], 9)
+                s_box = rl.frenet(bt[0, bm[0], :2])[0].numpy()
+            else:
+                layout, s_box = pick_hard(rng, *hard)
             env.set_obstacles(layout.boxes)
             bt, bm = boxes_to_tensor([layout.boxes], 9)
-            s_box = rl.frenet(bt[0, bm[0], :2])[0].numpy()
-        if rng.random() < tc["ahead_prob"]:
+        if hard is not None:
+            s = float(rng.choice(s_box)) - rng.uniform(*hard[2]["ahead_range"])
+        elif rng.random() < tc["ahead_prob"]:
             s = float(rng.choice(s_box)) - rng.uniform(*tc["ahead_range"])
         else:
             s = rng.uniform(0, rl.length)
-        q = rl.interpolate(torch.tensor([s]))
+        q = rl.interpolate(torch.tensor([s % rl.length]))
         x0, y0, psi = float(q["x"]), float(q["y"]), float(q["psi"])
         d = float(np.clip(rng.normal(0, ip["lateral_m"]), -float(q["d_right"]) + 0.3, float(q["d_left"]) - 0.3))
         yaw = psi + rng.normal(0, ip["heading_rad"])
@@ -78,6 +85,105 @@ def rows_to_pool(rows: list[dict], boxes: list) -> dict:
     data = stack_obs(rows)
     data["boxes"], data["box_mask"] = boxes_to_tensor(boxes, 9)
     return data
+
+
+# ------------------------------------------------------------------------ 좁은 배치 (hard)
+class _Layout:
+    def __init__(self, boxes):
+        self.boxes = boxes
+
+
+def pair_s(rl, boxes, pair_ds: float) -> list[float]:
+    """배치에서 s 간격 pair_ds 이하로 붙은 두 장애물 쌍마다 앞쪽 장애물의 s."""
+    bt, bm = boxes_to_tensor([boxes], 9)
+    s = np.sort(rl.frenet(bt[0, bm[0], :2])[0].numpy())
+    if len(s) < 2:
+        return []
+    ds = np.diff(np.r_[s, s[0] + rl.length])
+    return [float(s[i]) for i in range(len(s)) if ds[i] <= pair_ds]
+
+
+def hard_layouts(world: World, hc: dict, seed: int):
+    """좁은 배치 목록 (배치, 쌍 s 목록): 고정 배치 (선택: hc.fixed_file 의 이 맵 항목)
+    + 배치 생성기 (race_manager 와 같은 규칙, 장애물 mine_count 개) 를 mine_n 번 뽑아 붙은 쌍이 있는 배치."""
+    rl = world.raceline
+    fixed, mined = [], []
+    f = hc.get("fixed_file")
+    if f:
+        p = Path(f) if Path(f).is_absolute() else ROOT / f
+        for b in json.load(open(p)).get(world.map_name, []):
+            b = [tuple(x) for x in b]
+            sp = pair_s(rl, b, hc["pair_ds"])
+            if sp:
+                fixed.append((b, sp))
+    sampler = world.layout_sampler(seed, hc.get("mine_count", 5))
+    for _ in range(hc.get("mine_n", 3000)):
+        lay = sampler.sample()
+        sp = pair_s(rl, lay.boxes, hc["pair_ds"])
+        if sp:
+            mined.append((list(lay.boxes), sp))
+    return fixed, mined
+
+
+def pick_hard(rng, fixed, mined, hc):
+    """고정 배치 (fixed_share 확률, 장애물 위치 jitter m 흔듦) 또는 고른 배치 하나 → (배치, 쌍 s)."""
+    if fixed and (not mined or rng.random() < hc.get("fixed_share", 0.5)):
+        b, sp = fixed[rng.integers(len(fixed))]
+        j = hc.get("jitter", 0.0)
+        b = [(x + rng.normal(0, j), y + rng.normal(0, j), th, l, w) for x, y, th, l, w in b] if j else b
+    else:
+        b, sp = mined[rng.integers(len(mined))]
+    return _Layout(b), np.asarray(sp)
+
+
+def collect_hard(world: World, planner, pp, hard, n: int, seed: int, stride: int = 4, episode_steps: int = 150):
+    """좁은 배치에서 붙은 쌍 start_back m 앞에서 출발해 지금 플래너 + PP 로 몰며 stride 스텝마다 관측 저장."""
+    rl = world.raceline
+    fixed, mined, hc = hard
+    rng = np.random.default_rng(seed)
+    env = PlannerEnv(world, seed=seed)
+    rows, boxes = [], []
+
+    def start():
+        layout, sp = pick_hard(rng, fixed, mined, hc)
+        env.set_obstacles(layout.boxes)
+        s = (float(rng.choice(sp)) - rng.uniform(*hc.get("start_back", [4.0, 10.0]))) % rl.length
+        q = rl.interpolate(torch.tensor([s]))
+        env.reset((float(q["x"]), float(q["y"]), float(q["psi"])), v=float(rng.uniform(*hc.get("start_speed", [0.0, 7.0]))))
+        _reset_all(pp, planner)
+        return layout
+
+    layout, t = start(), 0
+    while len(rows) < n:
+        obs = env.observe()
+        if t % stride == 0:
+            rows.append(obs)
+            boxes.append(layout.boxes)
+        steer, speed, _, _ = act(planner, pp, obs, world.offset)
+        info = env.step(steer, speed)
+        t += 1
+        if info.collided or t >= episode_steps:
+            layout, t = start(), 0
+    env.set_obstacles([])
+    return rows, boxes
+
+
+def load_hard_pool(world: World, cfg: dict, hard) -> dict:
+    """좁은 배치 풀 (runs/_pools 캐시). 크기 = 일반 풀 · fraction / (1 − fraction) → 전체 중 fraction."""
+    tc, hc = cfg["train"], cfg["train"]["hard"]
+    n = int(round(tc["pool_size"] * hc["fraction"] / (1.0 - hc["fraction"])))
+    f = ROOT / "runs" / "_pools" / f"pool_hard_{n}_{hc['key']}_{world.map_name}.pt"
+    if f.exists():
+        return torch.load(f)
+    t0 = time.time()
+    p = make_pool(world, n, cfg["seed"] + 200, tc, hard=hard)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    tmp = Path(f"{f}.{os.getpid()}.tmp")
+    torch.save(p, tmp)
+    tmp.replace(f)
+    print(f"hard pool {world.map_name} {n} made in {time.time() - t0:.0f}s ({len(hard[0])} fixed, {len(hard[1])} mined layouts)",
+          flush=True)
+    return p
 
 
 def load_pool(world: World, cfg: dict) -> dict:
@@ -151,12 +257,19 @@ def train(cfg: dict, run: Path):
         yaml.safe_dump(cfg, f, sort_keys=False)
 
     # 맵마다 풀을 이어 붙임. spans = 맵별 구간 (풀 갱신 때 같은 맵 상태끼리 바꿈)
-    pools, spans = [], {}
+    pools, spans, hard_spans, hards = [], {}, {}, {}
+    hc = tc.get("hard")
     for m, w in worlds.items():
         p = load_pool(w, cfg)
         n0 = sum(x["v0"].shape[0] for x in pools)
         spans[m] = (n0, n0 + p["v0"].shape[0])
         pools.append(p)
+        if hc and hc.get("fraction", 0) > 0:      # 좁은 배치 풀 (붙은 두 장애물 앞 상태) 을 따로 붙임
+            hards[m] = hard_layouts(w, hc, cfg["seed"] + 300) + (hc,)
+            p = load_hard_pool(w, cfg, hards[m])
+            n0 = sum(x["v0"].shape[0] for x in pools)
+            hard_spans[m] = (n0, n0 + p["v0"].shape[0])
+            pools.append(p)
     pool = {k: torch.cat([p[k] for p in pools]) for k in pools[0]}
     N = pool["v0"].shape[0]
 
@@ -164,7 +277,10 @@ def train(cfg: dict, run: Path):
     sched = torch.optim.lr_scheduler.LambdaLR(
         opt, lambda i: 0.5 * (1 + math.cos(math.pi * min(i / tc["iterations"], 1.0))) * 0.95 + 0.05)
     rng = np.random.default_rng(cfg["seed"])
-    if tc.get("warm_iters"):
+    if cfg.get("init_checkpoint"):               # 이어 학습: 체크포인트 (EMA) 가중치에서 시작, warm start 생략
+        model.load_state_dict(torch.load(ROOT / cfg["init_checkpoint"] if not Path(cfg["init_checkpoint"]).is_absolute()
+                                         else cfg["init_checkpoint"], map_location="cpu")["model"])
+    elif tc.get("warm_iters"):
         warm_start(model, pool, cost.radii, tc, rng)
     # 계산 장치: 모델·cost (교사 MPPI) 는 dev, 풀·관측 정규화·묶음 분류·Gym 주행은 CPU
     dev = torch.device(cfg.get("device", "cpu"))
@@ -174,6 +290,9 @@ def train(cfg: dict, run: Path):
     ema_model = copy.deepcopy(model) if ema_decay else model
     planner = make_planner(cfg, ema_model, cost, log_lam, world, str(dev), seed=cfg["seed"])   # 풀 갱신·평가용
     var_explore = (torch.tensor(tc["explore_sigma"], dtype=torch.float32) ** 2).to(dev)
+    gap_fill = cfg["planner"].get("gap_fill")
+    gap_fill = gap_fill if gap_fill and gap_fill.get("width", 0) > 0 else None
+    beam_np = np.asarray(world.beam_angles)
     noise = cfg["planner"]["noise"]
     gen = torch.Generator(device=dev).manual_seed(cfg["seed"])
     norm = torch.tensor(tc.get("distill_norm", [0.1, 1.0]), device=dev)   # θ 0.1 rad ~ v 1 m/s
@@ -186,7 +305,11 @@ def train(cfg: dict, run: Path):
         b = {k: v[idx] for k, v in pool.items()}
         scan_in, x_in = model_inputs(model, b)
         mean, var = model(scan_in.to(dev), x_in.to(dev))
-        ctx = {k: v.to(dev) for k, v in cost_ctx(b).items()}
+        ctx = cost_ctx(b)
+        if gap_fill:                                                     # 교사 cost 도 실행 때처럼 좁은 틈 메운 라이다
+            ctx["scan"] = torch.as_tensor(np.stack([fill_narrow_gaps(sc, beam_np, gap_fill["width"], gap_fill.get("jump", 0.3))
+                                                    for sc in ctx["scan"].numpy()]))
+        ctx = {k: v.to(dev) for k, v in ctx.items()}
         with torch.no_grad():                                            # 교사 MPPI
             eps = sample_noise((mean.shape[0], tc["K_train"], *mean.shape[1:]), gen, noise, device=dev)
             eps[:, 0] = 0.0                                              # 중심 경로도 후보에 포함
@@ -234,6 +357,14 @@ def train(cfg: dict, run: Path):
                 a0, a1 = spans[m]
                 nr = int(tc["refresh_fraction"] * (a1 - a0))
                 rows, boxes = collect(wd, planner, pps[m], nr, seed=cfg["seed"] * 1000 + it, stride=tc["refresh_stride"])
+                new = rows_to_pool(rows, boxes)
+                ridx = torch.from_numpy(a0 + rng.choice(a1 - a0, nr, replace=False))
+                for k in pool:
+                    pool[k][ridx] = new[k].to(pool[k].dtype)
+            for m, (a0, a1) in hard_spans.items():    # 좁은 배치 풀도 지금 플래너가 실제로 간 상태로 일부 교체
+                nr = int(tc["refresh_fraction"] * (a1 - a0))
+                rows, boxes = collect_hard(worlds[m], planner, pps[m], hards[m], nr, seed=cfg["seed"] * 1000 + it + 7,
+                                           stride=tc["refresh_stride"])
                 new = rows_to_pool(rows, boxes)
                 ridx = torch.from_numpy(a0 + rng.choice(a1 - a0, nr, replace=False))
                 for k in pool:

@@ -1,0 +1,20 @@
+--- a/state_estimation/launch/ekf_launch.py
++++ b/state_estimation/launch/ekf_launch.py
+@@ -36,6 +36,8 @@
+     sim_params = os.path.join(get_package_share_directory('stack_master'), 'config', 'SIM', 'sim_params.yaml')
+     return LaunchDescription([
+         DeclareLaunchArgument('odom_source', default_value='model', description="model | gt (comparison only)"),
++        # imu_topic: EKF 가 융합할 IMU (yaw rate 만). 노이즈 시험 때 /noisy/imu (run_sim.sh IMU_NOISE=...)
++        DeclareLaunchArgument('imu_topic', default_value='/vesc/sensors/imu/raw'),
+         launch_ros.actions.Node(
+             package='state_estimation',
+             executable='drive_model_odom',
+@@ -51,7 +53,7 @@
+             output='screen',
+             #parameters=[os.path.join(get_package_share_directory("state_estimation"), 'config', 'ekf.yaml')
+             parameters=[os.path.join(get_package_share_directory("state_estimation"), 'config', 'ekf_sim.yaml'),
+-                        {'odom0': odom0}
++                        {'odom0': odom0, 'imu0': LaunchConfiguration('imu_topic')}
+             # , {'use_sim_time': True}
+             ],
+             remappings=[('/odometry/filtered', '/early_fusion/odom'),]

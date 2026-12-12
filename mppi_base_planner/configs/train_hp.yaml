@@ -1,0 +1,17 @@
+# 좁은 배치 (s 간격이 가까운 장애물 쌍) 를 많이 넣고 샘플링 분산을 키운 플래너 학습.
+#   python3 train.py --config configs/train_t227.yaml configs/train_hp.yaml --run <이름>
+planner:
+  gap_fill: {width: 0.4, jump: 0.3}   # 교사 cost 도 실행 때처럼 차폭보다 좁은 틈을 메운 라이다
+train:
+  explore_sigma: [0.3, 1.5]           # 교사 샘플링 σ (θ 0.2 → 0.3): 좁은 통로 경로가 얻어걸리게
+  K_train: 512                        # σ 를 키운 만큼 교사 샘플 수도 (실행 K 128 의 4 배)
+  hard:
+    fraction: 0.3                     # 전체 풀 중 좁은 배치 상태 비율
+    key: hp1
+    # fixed_file: 맵별 고정 배치 json (선택, 기본 없음) — 없으면 배치 생성기에서 고른 붙은 쌍만 씀
+    pair_ds: 1.6                      # s 간격이 이 이하인 두 장애물 = 붙은 쌍
+    mine_count: 5                     # 배치 생성기 장애물 수 (ROS race_manager 와 같게)
+    mine_n: 3000
+    ahead_range: [0.3, 6.0]           # 상태: 붙은 쌍 앞 장애물 이만큼 앞
+    start_back: [4.0, 10.0]           # 풀 갱신 주행 출발: 붙은 쌍 이만큼 앞
+    start_speed: [0.0, 7.0]
