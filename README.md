@@ -13,7 +13,7 @@
 ## 최종 구성
 
 주행할 때 Ground Truth(시뮬레이터의 참 위치·속도)는 쓰지 않습니다.
-플래너와 컨트롤러는 각각 하나뿐이고, 구간별로 정해 둔 규칙(하드코딩)도 없습니다.
+플래너와 컨트롤러는 각각 하나뿐입니다.
 
 | 파트 | 하는 일 | 입력 → 출력 | 코드 | 담당 |
 |---|---|---|---|---|
@@ -70,11 +70,11 @@ bash ~/forza_ws/tools/setup_gtfree_overlay.sh
 
 학습은 세 단계이고, 앞 단계 결과가 다음 단계의 입력입니다.
 
-| 단계 | 결과물 | 담당 | 걸린 시간 (RTX 5080) |
-|---|---|---|---|
-| 2-1. 플래너 학습 | `mppi_base_planner/checkpoint.pt` | 김민호 | 약 1시간 |
-| 2-2. 컨트롤러 1단계: teacher → DAgger → PPO | `student_pr11b_a18` (g 시리즈의 출발 모델) | 김민호 | 약 1.5시간 |
-| 2-3. 컨트롤러 2단계: 격자 지도 보상 RL 미세조정 | `share_student/student_rl_g7_a15.pt` (최종) | 최영진 | (작성 필요) |
+| 단계 | 결과물 | 담당 |
+|---|---|---|
+| 2-1. 플래너 학습 | `mppi_base_planner/checkpoint.pt` | 김민호 |
+| 2-2. 컨트롤러 1단계: teacher → DAgger → PPO | `student_pr11b_a18` (g 시리즈의 출발 모델) | 김민호 |
+| 2-3. 컨트롤러 2단계: 격자 지도 보상 RL 미세조정 | `share_student/student_rl_g7_a15.pt` (최종) | 최영진 |
 
 학습 결과를 저장소의 모델 파일에 덮어쓰지 않아도 됩니다. [3-3](#3-3-직접-학습한-모델로-실행)처럼 실행할 때 경로만 넘기면 됩니다.
 
@@ -156,6 +156,12 @@ INIT=../share_student/student_rl_g6_a15.pt bash rl_grid/rl_loop3.sh g7 15 (작�
 ### 3. 실행
 
 #### 3-1. 실행
+
+(처음에 실행 안했다면)
+
+```bash
+bash ~/forza_ws/tools/setup_gtfree_overlay.sh
+```
 
 ```bash
 cd ~/forza_ws && bash run_sim.sh
@@ -422,7 +428,7 @@ race_stack 원본 대신 아래 패키지를 복사해 와서 고친 뒤 따로 
 | `mppi_base_planner/closed_loop.py` | `evaluate`의 `start_pose` 부분 (최영진) |
 | `controller/learned/student_node.py` | `restart` (최영진), `on_scan`·`tick`·`main`의 일부 (최영진) |
 | `controller/learned/rollout.py` | `bad_path` (최영진), `tick`·`bind`·`main`의 일부 (최영진) |
-| `controller/learned/ppo_cleanrl.py` | `Args`·`load_rollout`의 격자 보상 항목 (최영진), 나머지는 CleanRL 기반 김민호 |
+| `controller/learned/ppo_cleanrl.py` | `Args`·`load_rollout`의 격자 보상 항목 (최영진), 나머지는 CleanRL 기반 오픈소스 사용 (김민호) |
 
 ### 최종 코드에 포함되지 않은 것 (`not_used/`)
 
