@@ -1,0 +1,8 @@
+{
+  "controller_cpp/CMakeLists.txt": "9cefc0829e2e7f273e82983643c712b1657aef98c3aab385c8253626e3e4b797",
+  "controller_cpp/package.xml": "71a2ed2394fabc7167f9a3120e1e5ea530334e4ab63d1da055fc220b8e510abb",
+  "controller_cpp/include/mppi_tracker.hpp": "d0c341a5021df91f2319b116655902178fd952fc5cc95c817065989f7680d2ca",
+  "controller_cpp/include/clearance_grid.hpp": "0b7ce2b8b596b96050325e859fe3c7e5e1bc140b7dfce8097f7a704a818c77bc",
+  "controller_cpp/src/mppi_controller_node.cpp": "084432f3938a75807afc4b7538664313f1215094192f8e0d0f8f9e9f99f43233",
+  "controller_cpp/launch/mppi_controller_launch.xml": "a049426f84f79771f5ad2d592f0d837d1f9bccfc78f1ae44f5d0a8f92f28a452"
+}

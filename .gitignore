@@ -25,3 +25,16 @@ roslog/
 *.md
 !/README.md
 tuning/specs/
+
+# Controller experiment raw data and local rollback snapshots
+# Compact result tables, change history, tests and run instructions are shared.
+controller_changes/results/
+controller_changes/before_*/
+controller_changes/desktop_before_speed.txt
+controller_changes/*.npz
+controller_changes/stall.png
+controller_changes/stalled_input_*.json
+
+# lab PC runs (lab/setup_lab.sh, lab/run_lab.sh)
+.lab/
+lab/results/

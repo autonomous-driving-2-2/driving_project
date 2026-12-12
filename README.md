@@ -1,10 +1,12 @@
 # driving_project
 
-F1TENTH MPPI 기반 로컬 플래너 작업 공간입니다.
+F1TENTH 자율주행 레이싱 작업 공간입니다. (ROS 2 Humble, F1TENTH Gym, Berlin 맵)
+
+현재 주행 방식은 **Base MPPI 플래너 + C++ MPPI 컨트롤러(레이스라인 추종·장애물 회피)** 입니다.
 
 ## 폴더 구성
 
-이 저장소를 `forza_ws`로 받고, 그 안에 `race_stack`을 따로 받아 빌드해야 합니다.
+이 저장소를 `forza_ws`로 받고, 그 안에 `race_stack`을 따로 받아 빌드합니다.
 
 ```
 forza_ws/
@@ -86,10 +88,8 @@ ros2 launch stack_master base_system_launch.xml map_name:=berlin pose_source:=gt
 # 터미널 2 · 장애물과 랩 기록
 ros2 launch race_manager race_manager_launch.xml map_name:=berlin seed:=2026 num_obstacles:=5 plot:=true
 
-# 터미널 3 · C++ PP에 상태와 파라미터 제공. 상태 머신 자체 경로는 별도 토픽으로 보냄
-ros2 run state_machine state_machine --ros-args -r __node:=state_machine \
-  --params-file "$(ros2 pkg prefix --share stack_master)/config/state_machine_params.yaml" \
-  -p mode:=timetrials -r /local_waypoints:=/state_machine/local_waypoints
+# 터미널 3 · MPPI 플래너
+python3 ~/forza_ws/mppi_planner/ros_node.py --cpp-pp --race-stack ~/forza_ws/race_stack --samples 0
 
 # 터미널 4 · MPPI 플래너 (configs/drive.yaml + checkpoint.pt)
 cd ~/forza_ws/mppi_base_planner
