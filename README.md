@@ -164,68 +164,77 @@ bash ~/forza_ws/tools/setup_gtfree_overlay.sh
 ```
 
 ```bash
-cd ~/forza_ws && bash run_sim.sh
+source ~/gtfree_ws/install/setup.bash
+ros2 launch ~/forza_ws/forza_sim.launch.py
 ```
 
-- 이 한 줄이 아래 다섯 가지를 차례로 띄웁니다. 한 번에 하나만 실행하세요.
-  1. 시뮬레이터 + RViz + GT 없는 측위
-  2. race_manager (장애물 배치, 랩 기록)
-  3. 상태 머신
-  4. MPPI 플래너
-  5. 학습 컨트롤러
-- 이전에 띄운 것이 남아 있으면 먼저 끄고 다시 띄웁니다.
-- 기본값: 베를린 지도, 장애물 5개, seed 2026, 플래너 `checkpoint.pt`, 컨트롤러 `student_rl_g7_a15.pt`
+- `source` 한 줄이 ROS, race_stack, GT 없는 측위 작업 공간(`~/gtfree_ws`)을 모두 불러옵니다. 새 터미널마다 한 번 입력합니다.
+- launch 파일 하나가 아래 다섯 가지를 차례로 띄웁니다. 필요한 인자는 모두 기본값으로 들어 있습니다.
+  1. 시뮬레이터 + RViz + GT 없는 측위 (`pose_source:=pf odom_source:=model`)
+  2. race_manager (장애물 배치, 랩 기록) — 6초 뒤
+  3. 상태 머신 — 6초 뒤
+  4. MPPI 플래너 — 8초 뒤
+  5. 학습 컨트롤러 (student) — 8초 뒤
+- 기본값: 베를린 지도, 장애물 4개, seed 2026, 플래너 `checkpoint.pt`, 컨트롤러 `student_rl_g7_a15.pt`
 - 약 10초 뒤 RViz 창에서 차가 출발합니다.
-  - 터미널에는 플래너와 컨트롤러 로그가 계속 나옵니다.
-  - 시작할 때 `GT 미사용: 위치 = 파티클 필터, 속도 = /drive_model/odom (EKF)`가 나오면 GT 없이 도는 것입니다.
+- 같은 일을 하는 스크립트 `cd ~/forza_ws && bash run_sim.sh`도 있습니다. 이전에 띄운 것이 남아 있으면 먼저 꺼 주고, 로그를 `/tmp/forza_sim_logs/`에 파일로 남깁니다 (기본 장애물 5개).
 
 #### 3-2. 다른 조건으로 실행
 
-명령 앞에 값을 붙입니다.
+뒤에 `이름:=값`을 붙입니다.
 
 ```bash
-cd ~/forza_ws && SEED=7 bash run_sim.sh
-cd ~/forza_ws && NOBS=3 bash run_sim.sh
-cd ~/forza_ws && MAP=hyhall12 bash run_sim.sh
+ros2 launch ~/forza_ws/forza_sim.launch.py seed:=7
+ros2 launch ~/forza_ws/forza_sim.launch.py seed:=7 num_obstacles:=5
+ros2 launch ~/forza_ws/forza_sim.launch.py --show-args      # 인자 목록
 ```
 
 | 값 | 뜻 | 기본 |
 |---|---|---|
-| `MAP` | 지도 이름 (`race_stack/stack_master/maps/` 안의 폴더 이름). 출발 자세(`sim.yaml`)는 베를린 기준이라 다른 지도는 출발 위치가 맞지 않을 수 있음 | `berlin` |
-| `SEED` | 장애물 배치 seed | `2026` |
-| `NOBS` | 장애물 개수 | `5` |
-| `IMU_NOISE` | IMU yaw rate에 노이즈 넣기 (`low`, `mid`, `high`) | 없음 |
-| `PLANNER_HZ` | 플래너 주기 [Hz] (0 = 학습 주기 20 Hz) | `0` |
+| `map` | 지도 이름 (`race_stack/stack_master/maps/` 안의 폴더 이름). 출발 자세(`sim.yaml`)는 베를린 기준이라 다른 지도는 출발 위치가 맞지 않을 수 있음 | `berlin` |
+| `seed` | 장애물 배치 seed (-1 이면 매번 랜덤) | `2026` |
+| `num_obstacles` | 한 바퀴 장애물 개수 | `4` |
+| `planner_hz` | 플래너 주기 [Hz] (0 = 학습 주기 20 Hz) | `0` |
+| `checkpoint` | 플래너 체크포인트 | `mppi_base_planner/checkpoint.pt` |
+| `student` | 컨트롤러 체크포인트 | `share_student/student_rl_g7_a15.pt` |
+
+터미널을 나눠 띄우려면 일부를 끕니다. 각 터미널에서 먼저 `source ~/gtfree_ws/install/setup.bash`를 입력합니다.
+
+```bash
+ros2 launch ~/forza_ws/forza_sim.launch.py with_race_manager:=false with_driver:=false   # 터미널 1: 시뮬레이터 + 측위
+ros2 launch ~/forza_ws/forza_sim.launch.py with_sim:=false with_driver:=false            # 터미널 2: 장애물 + 기록 (seed:=, num_obstacles:= 는 여기에)
+ros2 launch ~/forza_ws/forza_sim.launch.py with_sim:=false with_race_manager:=false      # 터미널 3: 상태 머신 + 플래너 + student
+```
+
+IMU 노이즈 시험(`IMU_NOISE=mid`)은 `run_sim.sh`에만 있습니다.
 
 #### 3-3. 직접 학습한 모델로 실행
 
 ```bash
-cd ~/forza_ws && CKPT=$HOME/forza_ws/mppi_base_planner/runs/my_planner/ckpt_007000.pt STUDENT=$HOME/forza_ws/mppi_base_planner/runs/rl/g7/a15.pt bash run_sim.sh
+ros2 launch ~/forza_ws/forza_sim.launch.py checkpoint:=$HOME/forza_ws/mppi_base_planner/runs/my_planner/ckpt_007000.pt student:=$HOME/forza_ws/mppi_base_planner/runs/rl/g7/a15.pt
 ```
 
 #### 3-4. 종료
 
-실행한 터미널에서 **Ctrl + C**를 누르면 모두 꺼집니다.
+실행한 터미널에서 **Ctrl + C**를 누르면 모두 꺼집니다. 다시 띄웠을 때 `RTPS_TRANSPORT_SHM Error`가 나오면 `rm -f /dev/shm/fastrtps_* /dev/shm/sem.fastrtps_*`를 한 번 실행합니다 (`run_sim.sh`는 이것을 자동으로 합니다).
 
 #### 3-5. 결과 보기
 
 - **RViz**: 플래너 경로를 보려면 **Add → By topic → `/mppi_planner/markers` → MarkerArray**를 고릅니다. 최종 경로(`plan`)와 후보 경로들이 보입니다.
 - **랩 기록**: race_manager가 `~/forza_ws/race_result/race_result_<날짜_시간>.json`(그림 `.png`)에 저장합니다.
-- **로그**: `/tmp/forza_sim_logs/`에 남습니다(`sim.log`, `race_manager.log`, `planner.log`, `controller.log`).
+- **로그**: launch는 터미널에 바로 나옵니다. `run_sim.sh`는 `/tmp/forza_sim_logs/`에 남깁니다.
 
-#### 3-6. 참고: `run_sim.sh`가 실제로 실행하는 명령
+#### 3-6. 참고: launch 파일이 실제로 실행하는 명령
 
-직접 입력할 필요는 없습니다. 무엇을 띄우는지 확인하는 용도입니다.
+직접 입력할 필요는 없습니다. 무엇을 띄우는지 확인하는 용도입니다 (`run_sim.sh`도 같은 명령을 띄우고, 장애물 기본값만 5개).
 
 ```bash
-source /opt/ros/humble/setup.bash
-source ~/forza_ws/race_stack/install/setup.bash
-source ~/gtfree_ws/install/setup.bash          # GT 없는 측위 (race_stack 원본 위에 덮어씀)
+source ~/gtfree_ws/install/setup.bash          # /opt/ros/humble → race_stack → GT 없는 측위 overlay 순서로 불러옴
 ros2 launch stack_master base_system_launch.xml map_name:=berlin pose_source:=pf odom_source:=model     # 시뮬레이터 + RViz + 측위
-ros2 launch race_manager race_manager_launch.xml map_name:=berlin seed:=2026 num_obstacles:=5 plot:=true
+ros2 launch race_manager race_manager_launch.xml map_name:=berlin seed:=2026 num_obstacles:=4 plot:=true
 ros2 run state_machine state_machine --ros-args -r __node:=state_machine --params-file <stack_master>/config/state_machine_params.yaml -p mode:=timetrials -r /local_waypoints:=/state_machine/local_waypoints
 cd ~/forza_ws/mppi_base_planner && python3 ros_node.py --map berlin --samples 0 --rate 0
-cd ~/forza_ws/controller/learned && python3 student_node.py --imu-mode vr --record '' --checkpoint ~/forza_ws/share_student/student_rl_g7_a15.pt
+cd ~/forza_ws/controller/learned && python3 student_node.py --imu-mode vr --checkpoint ~/forza_ws/share_student/student_rl_g7_a15.pt
 ```
 
 ---
@@ -259,7 +268,7 @@ bash install_final_demo.sh
 
 ### GT 없는 측위 작업 공간 (`~/gtfree_ws`, 새로 추가)
 
-race_stack 원본 대신 아래 패키지를 복사해 와서 고친 뒤 따로 빌드했습니다. `run_sim.sh`가 race_stack 위에 이 작업 공간을 덮어서 씁니다. 만드는 방법은 `tools/setup_gtfree_overlay.sh`에 있습니다.
+race_stack 원본 대신 아래 패키지를 복사해 와서 고친 뒤 따로 빌드했습니다. `source ~/gtfree_ws/install/setup.bash`로 race_stack 위에 이 작업 공간을 덮어서 씁니다 (`run_sim.sh`는 자동으로). 만드는 방법은 `tools/setup_gtfree_overlay.sh`에 있습니다.
 
 | 패키지 | 바꾼 파일 | 내용 |
 |---|---|---|
@@ -281,7 +290,7 @@ race_stack 원본 대신 아래 패키지를 복사해 와서 고친 뒤 따로 
 | `localization/` | GT 없는 측위 패치 + 측위 시험 도구 | 패치 사용, 시험 도구는 개발용 |
 | `maps/berlin/` | 베를린 지도 (`tools/setup_gtfree_overlay.sh`가 race_stack에 복사) | 사용 |
 | `tools/` | 설치 스크립트, EKF IMU 토픽 패치, IMU 노이즈 시험 노드 | 사용 |
-| `run_sim.sh` | 전체 실행 스크립트 | 사용 |
+| `forza_sim.launch.py`, `run_sim.sh` | 전체 실행 (launch 파일 / 같은 일을 하는 스크립트) | 사용 |
 | `not_used/` | 최종 코드에 포함되지 않은 다른 접근법들 ([아래](#최종-코드에-포함되지-않은-것-not_used)) | **사용 안 함** |
 
 ### 그 밖에 이미지에 추가한 것
