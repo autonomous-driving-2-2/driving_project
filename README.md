@@ -236,7 +236,7 @@ cd ~/forza_ws/controller/learned && python3 student_node.py --imu-mode vr --reco
 
 ### 자동 설치 (`install_final_demo.sh`)
 
-아래 변경 사항 전부를 `misys:forza_full` 컨테이너에 설치하는 스크립트입니다. 설치하고 나면 `misys:final_demo`와 같은 상태가 됩니다. 이 스크립트 한 파일에 팀 저장소(`.git` 포함, git bundle)와 강사 최종 설정 5개 파일이 들어 있습니다. 그래서 GitHub 접근 권한이 없어도 됩니다. 인터넷은 GPU PyTorch를 받을 때만 씁니다.
+아래 변경 사항 전부를 `misys:forza_full` 컨테이너에 설치하는 스크립트입니다. 설치하고 나면 `misys:final_demo`와 같은 상태가 됩니다. 이 스크립트 한 파일에 팀 저장소(`.git` 포함, git bundle)와 final_setting 5개 파일이 들어 있습니다. 그래서 GitHub 접근 권한이 없어도 됩니다. 인터넷은 GPU PyTorch를 받을 때만 씁니다.
 
 ```bash
 bash install_final_demo.sh
@@ -244,18 +244,18 @@ bash install_final_demo.sh
 
 - `misys` 또는 root로 실행합니다. root로 실행하면 스스로 `misys`로 바꿔서 다시 실행합니다.
 - 다시 실행해도 됩니다. 이미 된 단계는 건너뜁니다.
-- 순서: ① `~/forza_ws`에 팀 저장소 ② race_stack에 강사 최종 설정 5개 ③ 베를린 지도 + `~/gtfree_ws` 빌드 ④ race_stack의 `stack_master`, `race_manager` 다시 빌드 ⑤ `~/venvs/torch_gpu` (PyTorch 2.11.0+cu128, 약 3 GB) ⑥ `~/README.md`, `~/git_commit_history.txt`, `~/install_final_demo.sh`
+- 순서: ① `~/forza_ws`에 팀 저장소 ② race_stack에 final_setting 5개 ③ 베를린 지도 + `~/gtfree_ws` 빌드 ④ race_stack의 `stack_master`, `race_manager` 다시 빌드 ⑤ `~/venvs/torch_gpu` (PyTorch 2.11.0+cu128, 약 3 GB) ⑥ `~/README.md`, `~/git_commit_history.txt`, `~/install_final_demo.sh`
 - 제출 이미지 `misys:final_demo`도 `misys:forza_full`에서 이 스크립트를 실행해서 만들었습니다.
 
 ### race_stack (`~/forza_ws/race_stack`)
 
-팀이 race_stack 원본 파일을 고친 것은 없습니다. 팀이 추가한 것은 지도 폴더 하나이고, 강사가 배포한 최종 평가 설정 5개 파일을 그대로 덮어썼습니다.
+팀이 race_stack 원본 파일을 고친 것은 없습니다. 팀이 추가한 것은 지도 폴더 하나이고, final_setting 5개 파일을 그대로 덮어썼습니다.
 
 | 경로 | 변경 | 내용 |
 |---|---|---|
 | `race_stack/stack_master/maps/berlin/` | 추가 (팀) | 베를린 지도 (`berlin.png`, `berlin.yaml`, `global_waypoints.json`, `speed_scaling.yaml`; `berlin_orig.*`는 `berlin.*`와 내용이 같은 사본). 원본은 이 저장소의 `maps/berlin/` |
-| `race_stack/stack_master/config/SIM/sim.yaml` | 강사 최종 설정 | 출발 자세: 베를린 s = 0 에서 0.5 m 뒤, 레이스라인 접선 방향 |
-| `race_stack/utilities/nodes/race_manager/race_manager/scorer.py`, `obstacle_spawner.py`, `report.py`, `config/race_manager_params.yaml` | 강사 최종 설정 | 주행 세션 규칙 (충돌까지 한 세션, 세션 안에서만 best lap, 충돌 지점 s − 3 m 뒤로 옮겨야 새 세션), 180초 제한 |
+| `race_stack/stack_master/config/SIM/sim.yaml` | final_setting 적용 | 출발 자세: 베를린 s = 0 에서 0.5 m 뒤, 레이스라인 접선 방향 |
+| `race_stack/utilities/nodes/race_manager/race_manager/scorer.py`, `obstacle_spawner.py`, `report.py`, `config/race_manager_params.yaml` | final_setting 적용 | 주행 세션 규칙 (충돌까지 한 세션, 세션 안에서만 best lap, 충돌 지점 s − 3 m 뒤로 옮겨야 새 세션), 180초 제한 |
 
 ### GT 없는 측위 작업 공간 (`~/gtfree_ws`, 새로 추가)
 
