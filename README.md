@@ -245,15 +245,15 @@ cd ~/forza_ws/controller/learned && python3 student_node.py --imu-mode vr --chec
 
 ### 자동 설치 (`install_final_demo.sh`)
 
-아래 변경 사항 전부를 `misys:forza_full` 컨테이너에 설치하는 스크립트입니다. 설치하고 나면 `misys:final_demo`와 같은 상태가 됩니다. 이 스크립트 한 파일에 팀 저장소(`.git` 포함, git bundle)와 final_setting 5개 파일이 들어 있습니다. 그래서 GitHub 접근 권한이 없어도 됩니다. 인터넷은 GPU PyTorch를 받을 때만 씁니다.
+아래 변경 사항 전부를 `misys:forza_full` 컨테이너에 설치하는 스크립트입니다. 설치하고 나면 `misys:final_demo`와 같은 상태가 됩니다. 팀 저장소는 GitHub(공개 저장소)에서 `.git`까지 받고, 스크립트를 만든 시점의 커밋으로 고정합니다. final_setting 5개 파일은 스크립트 맨 아래(`write_final_setting`)에 원문 그대로 들어 있습니다. 인터넷이 필요합니다 (GitHub, GPU PyTorch).
 
 ```bash
 bash install_final_demo.sh
 ```
 
 - `misys` 또는 root로 실행합니다. root로 실행하면 스스로 `misys`로 바꿔서 다시 실행합니다.
-- 다시 실행해도 됩니다. 이미 된 단계는 건너뜁니다.
-- 순서: ① `~/forza_ws`에 팀 저장소 ② race_stack에 final_setting 5개 ③ 베를린 지도 + `~/gtfree_ws` 빌드 ④ race_stack의 `stack_master`, `race_manager` 다시 빌드 ⑤ `~/venvs/torch_gpu` (PyTorch 2.11.0+cu128, 약 3 GB) ⑥ `~/README.md`, `~/git_commit_history.txt`, `~/install_final_demo.sh`
+- 다시 실행해도 됩니다. 이미 된 단계는 건너뛰고, `~/forza_ws`가 예전 커밋이면 스크립트의 커밋으로 갱신합니다 (커밋 안 된 변경이 있으면 멈춤).
+- 순서: ① `~/forza_ws`에 팀 저장소 ② race_stack에 final_setting 5개 ③ 베를린 지도 + `~/gtfree_ws` 빌드 ④ race_stack의 `stack_master`, `race_manager` 다시 빌드 ⑤ `~/venvs/torch_gpu` (PyTorch 2.11.0+cu128, 약 3 GB) ⑥ `~/`에 발표 자료 (GitHub Releases) ⑦ `~/README.md`, `~/git_commit_history.txt`, `~/install_final_demo.sh`
 - 제출 이미지 `misys:final_demo`도 `misys:forza_full`에서 이 스크립트를 실행해서 만들었습니다.
 
 ### race_stack (`~/forza_ws/race_stack`)
